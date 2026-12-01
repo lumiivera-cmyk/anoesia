@@ -88,6 +88,7 @@ export function blockLabel(b: PromptBlock, cardName: (id: string) => string): st
   if (b.kind === "history") return "(chat history)";
   if (b.kind === "field") return `${b.cardId ? cardName(b.cardId) : "?"} / ${b.title}`;
   if (b.kind === "note") return `Note: ${b.title}`;
+  if (b.kind === "memories") return b.title;
   return b.title;
 }
 

@@ -109,6 +109,7 @@ function sourceLine(b, movedOut) {
   if (b.kind === "main") return "main prompt · shared by every chat";
   if (b.kind === "text") return "this chat's own";
   if (b.kind === "note") return `this chat's note · ${isEmpty(b) ? "empty, not sent" : (NOTE_HINTS[b.title] ?? "this chat only")}`;
+  if (b.kind === "memories") return `this chat's bookmarked memories · ${isEmpty(b) ? "none on, not sent" : "written from the scene menu"}`;
   if (b.kind === "field") {
     const card = cardById(b.cardId);
     const state = isHeld(b) ? " · offstage in this chat, not sent" : isEmpty(b) ? " · empty, not sent" : "";
@@ -131,7 +132,7 @@ function render() {
   $("block-list").innerHTML = list
     .map((u, i) => `<li data-unit="${u.key}" data-index="${i}">${u.type === "folder" ? folderHtml(u) : u.type === "history" ? historyHtml(u.blocks[0]) : blockHtml(u.blocks[0], { movedOut: u.movedOut && u.type === "block" })}</li>`)
     .join("");
-  for (const area of $("block-list").querySelectorAll("textarea[data-text-of]")) autosize(area);
+  for (const area of $("block-list").querySelectorAll("textarea[data-text-of], textarea.btext[readonly]")) autosize(area);
   const back = keep && document.getElementById(keep.id);
   if (back) {
     back.focus({ preventScroll: true });
@@ -161,6 +162,7 @@ function grip(key, label) {
 function blockIcon(b) {
   if (b.kind === "main") return `<span class="bicon" aria-hidden="true">${icon.main()}</span>`;
   if (b.kind === "text" || b.kind === "note") return `<span class="bicon" aria-hidden="true">${icon.text()}</span>`;
+  if (b.kind === "memories") return `<span class="bicon" aria-hidden="true">${icon.bookmark(18)}</span>`;
   return "";
 }
 
@@ -203,6 +205,17 @@ function folderHtml(u) {
 /** An open block: its text, editable right here, and its actions. */
 function bodyHtml(b) {
   const id = `text-${b.id}`;
+  if (b.kind === "memories") {
+    const placeLabel = b.depth === null ? "put it inside the chat history" : "take it out of the chat history";
+    return `<div class="bbody" data-body="${b.id}">
+    <label class="sr" for="${id}">${escapeHtml(blockName(b))}, as sent</label>
+    <textarea id="${id}" class="sunk btext" readonly placeholder="No memories on for anyone onstage. Bookmark one from a message's actions.">${escapeHtml(b.content)}</textarea>
+    <div class="bactions">
+      <button type="button" class="btn ghost press" data-place="${b.id}">${placeLabel}</button>
+      <span class="meta src-note">written from this chat's memories · change them in the scene menu</span><span class="grow"></span>
+    </div>
+  </div>`;
+  }
   const note = unknownNote(b.content);
   const placeLabel = b.depth === null ? "put it inside the chat history" : "take it out of the chat history";
   const empty = b.kind === "field" ? "Empty. An empty field isn't sent." : "Empty. Nothing is sent until it has text.";

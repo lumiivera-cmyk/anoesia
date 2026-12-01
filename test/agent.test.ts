@@ -663,3 +663,25 @@ describe("versions, reasoning and the layout as paths", () => {
     expect(ws.read("chats/Night Market/layout").text).toBe(before);
   });
 });
+
+describe("bookmarked memories, for the agent", () => {
+  test("lists them, reads the passage, and writes why it mattered (logged, revertable); only the person bookmarks", () => {
+    const { store, ws, ada, chat, ctx } = world();
+    const said = store.messages(chat.id)[1]!;
+    store.addMemory(chat.id, { messageId: said.id, quote: "She checks the setlist twice.", holders: [ada.id] });
+    expect(ws.list("chats/Night Market/memories").map((e) => [e.path, e.note])).toEqual([
+      ["chats/Night Market/memories/1", "Ada Vale · message 2 · on: no line yet · passage: She checks the setlist twice."],
+    ]);
+    expect(ws.read("chats/night market/memories/1/passage").text).toBe("She checks the setlist twice.");
+    expect(() => ws.write("chats/Night Market/memories/1/passage", "Other words.", ctx)).toThrow("own words");
+    expect(() => ws.write("chats/Night Market/memories/2", "New.", ctx)).toThrow("Only the person bookmarks");
+    expect(() => ws.remove("chats/Night Market/memories/1", ctx)).toThrow("Only the person bookmarks");
+    expect(() => ws.write("chats/Night Market/blocks/What comes to mind", "Mine.", ctx)).toThrow("written from the chat's bookmarked memories");
+
+    const edit = ws.write("chats/Night Market/memories/1", "Twice, because last time I forgot the bridge.", ctx);
+    expect(store.memories(chat.id)[0]!.why).toBe("Twice, because last time I forgot the bridge.");
+    expect(store.blocks(chat.id).find((b) => b.kind === "memories")!.content).toContain("- Ada Vale: Twice, because last time I forgot the bridge.");
+    ws.revert(edit.id);
+    expect(store.memories(chat.id)[0]!.why).toBe("");
+  });
+});

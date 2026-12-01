@@ -299,8 +299,8 @@ describe("the prompts page", () => {
     await call("PATCH", `/api/chats/${chat.id}`, { cast: [...cast.filter((id) => id !== cast[2]), extra.id] });
     let blocks = (await call("GET", `/api/chats/${chat.id}/blocks`)).data;
     // Just before the history, ahead of the chat's notes.
-    expect(blocks.slice(-5).map((b: any) => b.title)).toEqual(["System prompt", "Story so far", "Right now", "Who knows what", "Chat history"]);
-    expect(blocks.at(-5)).toMatchObject({ cardId: extra.id });
+    expect(blocks.slice(-6).map((b: any) => b.title)).toEqual(["System prompt", "Story so far", "Right now", "Who knows what", "What comes to mind", "Chat history"]);
+    expect(blocks.at(-6)).toMatchObject({ cardId: extra.id });
     expect(blocks.some((b: any) => b.cardId === cast[2])).toBe(false);
 
     const ada = (await call("GET", "/api/state")).data.cards.find((c: any) => c.id === cast[5]);
@@ -363,7 +363,8 @@ describe("chat notes", () => {
       ["Right now", "", "system"],
       ["Who knows what", "", "system"],
     ]);
-    expect(blocks.at(-2).title).toBe("Who knows what");
+    expect(blocks.at(-3).title).toBe("Who knows what");
+    expect(blocks.at(-2).title).toBe("What comes to mind");
     let preview = (await call("GET", `/api/chats/${chat.id}/preview`)).data;
     expect(preview.blocks.some((b: any) => b.label === "Right now" || b.label === "Who knows what")).toBe(false);
 
@@ -408,7 +409,7 @@ describe("cards", () => {
     const moved = (await call("PATCH", `/api/cards/${card.id}`, { fields: [sys, desc, custom, adv] })).data;
     expect(moved.fields.map((f: any) => f.key)).toEqual(["system", "description", "custom", "advanced"]);
     blocks = (await call("GET", `/api/chats/${chat.id}/blocks`)).data;
-    expect(blocks.map((b: any) => b.title)).toEqual(["Main prompt", "System prompt", "Description", "Advanced description", "Story so far", "Right now", "Who knows what", "Chat history", "Voice bank"]);
+    expect(blocks.map((b: any) => b.title)).toEqual(["Main prompt", "System prompt", "Description", "Advanced description", "Story so far", "Right now", "Who knows what", "What comes to mind", "Chat history", "Voice bank"]);
   });
 
   test("a card's colour is a preset or a hex, and a custom colour is remembered", async () => {
@@ -894,5 +895,78 @@ describe("the story so far", () => {
     const { chat } = await setUp();
     expect((await call("PATCH", `/api/chats/${chat.id}`, { summaryKeep: 2 })).status).toBe(400);
     expect((await call("PATCH", `/api/chats/${chat.id}`, { summaryKeep: 60 })).data.summary).toMatchObject({ keep: 60, auto: true, through: 0 });
+  });
+});
+
+describe("bookmarked memories", () => {
+  test("a passage a character holds comes back through What comes to mind: its line, or its line and the moment", async () => {
+    const { chat, cast } = await setUp();
+    const ada = cast.at(-1)!;
+    reply = "Ada leans on the rail.\n\nShe tells Hana the trick: hum the bridge until the shaking stops.\n\nThe crowd roars.";
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Hana's hands won't stop shaking." });
+    const [, said] = (await call("GET", `/api/chats/${chat.id}`)).data.messages;
+    const quote = "She tells Hana the trick: hum the bridge until the shaking stops.";
+
+    // Only the message's own words, held by the cast.
+    expect((await call("POST", `/api/chats/${chat.id}/memories`, { messageId: said.id, quote: "She shares a trick.", holders: [ada] })).status).toBe(400);
+    expect((await call("POST", `/api/chats/${chat.id}/memories`, { messageId: said.id, quote, holders: [] })).status).toBe(400);
+    expect((await call("POST", `/api/chats/${chat.id}/memories`, { messageId: said.id, quote, holders: ["nobody"] })).status).toBe(400);
+
+    const made = await call("POST", `/api/chats/${chat.id}/memories`, { messageId: said.id, quote, holders: [ada] });
+    expect(made.status).toBe(200);
+    expect(made.data).toMatchObject({ seq: said.seq, version: 0, quote, holders: [ada], why: "", recall: "on", intact: true, messageId: said.id });
+
+    // On with no line yet: nothing to send.
+    const comesToMind = async () => (await call("GET", `/api/chats/${chat.id}/preview`)).data.blocks.find((b: any) => b.label === "What comes to mind")?.content;
+    expect(await comesToMind()).toBeUndefined();
+
+    await call("PATCH", `/api/memories/${made.data.id}`, { why: "I gave her the trick Mom gave me, and it worked." });
+    let text = await comesToMind();
+    expect(text).toStartWith("## What comes to mind\n\nMoments these characters carry with them");
+    expect(text).toContain("- Ada Vale: I gave her the trick Mom gave me, and it worked.");
+    expect(text).not.toContain(quote);
+
+    await call("PATCH", `/api/memories/${made.data.id}`, { recall: "full" });
+    text = await comesToMind();
+    expect(text).toContain(`The moment, as it happened:\n  > ${quote}`);
+
+    // Offstage, their memories stay out with the rest of their card; off is off.
+    await call("PATCH", `/api/chats/${chat.id}`, { offstage: [ada] });
+    expect(await comesToMind()).toBeUndefined();
+    await call("PATCH", `/api/chats/${chat.id}`, { offstage: [] });
+    await call("PATCH", `/api/memories/${made.data.id}`, { recall: "off" });
+    expect(await comesToMind()).toBeUndefined();
+    expect((await call("PATCH", `/api/memories/${made.data.id}`, { recall: "loud" })).status).toBe(400);
+    expect((await call("PATCH", `/api/memories/${made.data.id}`, { quote: "Other words." })).status).toBe(400);
+
+    // The block is placed and switched like any other, but written from the memories.
+    const block = (await call("GET", `/api/chats/${chat.id}/blocks`)).data.find((b: any) => b.kind === "memories");
+    expect((await call("PATCH", `/api/blocks/${block.id}`, { content: "Mine." })).status).toBe(400);
+    expect((await call("DELETE", `/api/blocks/${block.id}`)).status).toBe(400);
+
+    // An edit that takes the words out leaves the memory, marked.
+    await call("PATCH", `/api/messages/${said.id}`, { content: "Ada leans on the rail." });
+    expect((await call("GET", `/api/chats/${chat.id}/memories`)).data[0].intact).toBe(false);
+  });
+
+  test("a branch keeps the memories from before it; rewinding past one removes it", async () => {
+    const { chat, cast } = await setUp();
+    const ada = cast.at(-1)!;
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "One." });
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Two." });
+    const all = (await call("GET", `/api/chats/${chat.id}`)).data.messages;
+    const first = (await call("POST", `/api/chats/${chat.id}/memories`, { messageId: all[1].id, quote: "Ada glances up", holders: [ada], why: "First look." })).data;
+    await call("POST", `/api/chats/${chat.id}/memories`, { messageId: all[3].id, quote: "setlist", holders: [ada], why: "Second look." });
+
+    const branch = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: all[1].id })).data;
+    const kept = (await call("GET", `/api/chats/${branch.chat.id}/memories`)).data;
+    expect(kept.map((m: any) => m.why)).toEqual(["First look."]);
+    expect(kept[0].id).not.toBe(first.id);
+    expect(kept[0].messageId).toBe(branch.messages[1].id);
+
+    await call("POST", `/api/chats/${chat.id}/rewind`, { messageId: all[2].id });
+    expect((await call("GET", `/api/chats/${chat.id}/memories`)).data.map((m: any) => m.why)).toEqual(["First look."]);
+    await call("DELETE", `/api/messages/${all[1].id}`);
+    expect((await call("GET", `/api/chats/${chat.id}/memories`)).data).toEqual([]);
   });
 });
