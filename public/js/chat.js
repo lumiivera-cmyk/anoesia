@@ -9,6 +9,7 @@ import {
   attempt,
   cardById,
   escapeHtml,
+  fitText,
   formatText,
   gem,
   go,
@@ -494,12 +495,8 @@ function startEdit(article, m) {
     <div class="edit-buttons"><button type="button" class="btn ghost press" data-cancel>cancel</button><button type="submit" class="btn btn-primary press">save</button></div></form>`;
   const form = body.querySelector("form");
   const area = form.querySelector("textarea");
-  const fit = () => {
-    area.style.height = "auto";
-    area.style.height = `${area.scrollHeight + 4}px`;
-  };
-  area.addEventListener("input", fit);
-  fit();
+  area.addEventListener("input", () => fitText(area, { pad: 4, reveal: true }));
+  fitText(area, { pad: 4 });
   area.focus();
   form.querySelector("[data-cancel]").addEventListener("click", () => renderMessages(false));
   area.addEventListener("keydown", (e) => {
@@ -547,8 +544,7 @@ async function send(event) {
 
 function autosize() {
   const input = $("composer-input");
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight + 2, Math.round(innerHeight * 0.4))}px`;
+  fitText(input, { max: Math.round(innerHeight * 0.4) });
 }
 
 // ------------------------------------------------------------- chat settings
