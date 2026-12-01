@@ -20,6 +20,8 @@ import { AgentStore } from "./agentstore.ts";
 import { compactDiff, diff } from "./diff.ts";
 import { ConflictError, Workspace } from "./workspace.ts";
 import { PHOTO_TYPES, Store } from "./store.ts";
+import { PromptHistory } from "./history.ts";
+import { exportFileName, exportStory } from "./export.ts";
 import { Providers, VERTEX_REGIONS } from "./providers.ts";
 import type { AgentEdit, Message, ProviderId } from "./types.ts";
 
@@ -38,6 +40,8 @@ export function createApp(config: Config): App {
   const store = new Store(db);
   const agent = new AgentStore(db);
   const ws = new Workspace(store, agent);
+  const history = new PromptHistory(db);
+  const cardName = (id: string) => store.cards().find((c) => c.id === id)?.name ?? "(deleted card)";
   /** The agent turn being run in each session, so Stop can end it and the panel can watch it (see `startTurn`). */
   const agentRunning = new Map<string, Live>();
   const login = new Login(config.dataDir);
@@ -451,7 +455,12 @@ export function createApp(config: Config): App {
       login.logOutEverywhere();
       return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json", "Set-Cookie": cookieFor(null, overHttps(request)) } });
     }
-    if (path === "/api/settings" && method === "PATCH") return json(store.updateSettings(await body()));
+    if (path === "/api/settings" && method === "PATCH") {
+      const before = store.settings().mainPrompt;
+      const after = store.updateSettings(await body());
+      history.mainPrompt(before, after.mainPrompt);
+      return json(after);
+    }
 
     // Connections
     if (path === "/api/profiles" && method === "POST") return json(store.createProfile(await body()));
@@ -497,7 +506,12 @@ export function createApp(config: Config): App {
       return json({ cards: store.importCards(parsed) });
     }
     if ((p = m("/api/cards/:id"))) {
-      if (method === "PATCH") return json(store.updateCard(p[0]!, await body()));
+      if (method === "PATCH") {
+        const before = store.card(p[0]!);
+        const after = store.updateCard(p[0]!, await body());
+        history.card(before, after);
+        return json(after);
+      }
       if (method === "DELETE") return (store.deleteCard(p[0]!), json({ ok: true }));
     }
 
@@ -505,7 +519,12 @@ export function createApp(config: Config): App {
     if (path === "/api/chats" && method === "POST") return json(store.createChat(await body()));
     if ((p = m("/api/chats/:id"))) {
       if (method === "GET") return json(chatView(p[0]!));
-      if (method === "PATCH") return json(store.updateChat(p[0]!, await body()));
+      if (method === "PATCH") {
+        const before = store.chat(p[0]!);
+        const after = store.updateChat(p[0]!, await body());
+        history.cast(before, after, cardName);
+        return json(after);
+      }
       if (method === "DELETE") return (store.deleteChat(p[0]!), json({ ok: true }));
     }
     if ((p = m("/api/chats/:id/preview")) && method === "GET") {
@@ -520,15 +539,42 @@ export function createApp(config: Config): App {
         if (b.preset !== undefined) {
           const preset = typeof b.preset === "string" ? NUDGES[b.preset] : undefined;
           if (!preset) throw new ValidationError(`There's no nudge called ${String(b.preset)}.`);
-          return json(store.createBlock(p[0]!, { ...preset, nudge: true }));
+          const made = store.createBlock(p[0]!, { ...preset, nudge: true });
+          history.block(null, made, cardName);
+          return json(made);
         }
-        return json(store.createBlock(p[0]!, b));
+        const made = store.createBlock(p[0]!, b);
+        history.block(null, made, cardName);
+        return json(made);
       }
-      if (method === "PUT") return json(store.orderBlocks(p[0]!, (await body()).ids));
+      if (method === "PUT") {
+        const before = store.blocks(p[0]!);
+        const after = store.orderBlocks(p[0]!, (await body()).ids);
+        history.order(p[0]!, before, after, cardName);
+        return json(after);
+      }
     }
     if ((p = m("/api/blocks/:id"))) {
-      if (method === "PATCH") return json(store.updateBlock(p[0]!, await body()));
-      if (method === "DELETE") return (store.deleteBlock(p[0]!), json({ ok: true }));
+      if (method === "PATCH") {
+        const before = store.block(p[0]!);
+        const after = store.updateBlock(p[0]!, await body());
+        history.block(before, after, cardName);
+        return json(after);
+      }
+      if (method === "DELETE") {
+        const before = store.block(p[0]!);
+        store.deleteBlock(p[0]!);
+        history.block(before, null, cardName);
+        return json({ ok: true });
+      }
+    }
+    // The story export: this chat's whole story (it and its branches) as one JSON file (src/export.ts).
+    if ((p = m("/api/chats/:id/export")) && method === "GET") {
+      const chat = store.chat(p[0]!);
+      const body = JSON.stringify(exportStory(store, agent, chat.id), null, 1);
+      return new Response(body, {
+        headers: { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="${exportFileName(chat)}"`, "Cache-Control": "no-store" },
+      });
     }
     // Send: save your message (if any), then write the reply. With ?stream=1 the reply
     // arrives as it's written (see `watch`); without, the answer waits for it.
