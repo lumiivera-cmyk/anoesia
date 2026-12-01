@@ -45,6 +45,62 @@ export function sendsOnEnter(e) {
   return !e.shiftKey;
 }
 
+/**
+ * Grow a text box to fit its text without moving the page. Measuring means
+ * shrinking the box to "auto" for a moment; that shrinks whatever scrolls
+ * around it too, and the browser clamps its scroll place, so a long message
+ * being edited jumped to its top on every key. We note each scroll place
+ * first and put it back once the box has its height again. With `reveal`
+ * (on typing), the line you're writing on is then scrolled into view.
+ */
+export function fitText(area, { pad = 2, max = Infinity, reveal = false } = {}) {
+  const kept = [];
+  for (let el = area.parentElement; el; el = el.parentElement) {
+    if (el.scrollTop) kept.push([el, el.scrollTop]);
+  }
+  area.style.height = "auto";
+  area.style.height = `${Math.min(area.scrollHeight + pad, max)}px`;
+  for (const [el, top] of kept) el.scrollTop = top;
+  if (reveal && document.activeElement === area) revealCaret(area);
+}
+
+/** Scroll the nearest scrolling box (and past the on-screen keyboard) so the caret's line shows. */
+export function revealCaret(area, margin = 16) {
+  const y = caretTop(area);
+  if (y == null) return;
+  const box = area.getBoundingClientRect();
+  const line = parseFloat(getComputedStyle(area).lineHeight) || 24;
+  const top = box.top + y - area.scrollTop;
+  const bottom = top + line;
+  let scroller = area.parentElement;
+  while (scroller && !(/(auto|scroll)/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement;
+  scroller ??= document.scrollingElement;
+  if (!scroller) return;
+  const view = scroller === document.scrollingElement ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect();
+  const vv = globalThis.visualViewport;
+  const seenTop = Math.max(view.top, vv ? vv.offsetTop : 0);
+  const seenBottom = Math.min(view.bottom, vv ? vv.offsetTop + vv.height : innerHeight);
+  if (bottom + margin > seenBottom) scroller.scrollTop += bottom + margin - seenBottom;
+  else if (top - margin < seenTop) scroller.scrollTop -= seenTop - (top - margin);
+}
+
+/** How far down the text box its caret sits, in px (measured on an unseen copy of the box). */
+function caretTop(area) {
+  if (area.selectionEnd == null) return null;
+  const css = getComputedStyle(area);
+  const copy = document.createElement("div");
+  for (const p of ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textTransform", "wordSpacing", "textIndent", "tabSize"]) copy.style[p] = css[p];
+  Object.assign(copy.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden" });
+  copy.textContent = area.value.slice(0, area.selectionEnd);
+  const mark = document.createElement("span");
+  mark.textContent = "\u200b";
+  copy.append(mark);
+  document.body.append(copy);
+  const y = mark.offsetTop;
+  copy.remove();
+  return y;
+}
+
 /** The hint under the composer, matching sendsOnEnter. */
 export const enterHint = () => (state.settings?.enterSends === false ? "ctrl+enter sends · enter for a new line" : "enter sends · shift+enter for a new line");
 
