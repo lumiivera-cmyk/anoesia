@@ -11,9 +11,10 @@
  * Each memory is off, on (its line comes back), or full (its line and the
  * passage word for word). Only memories held by someone onstage go in, so
  * an offstage character's memories stay out with the rest of their card.
- * The words are framed as the characters' own memories surfacing, with a
- * reminder not to quote them back: verbatim text in the prompt is easy for
- * a model to parrot.
+ * The words are framed as the characters' own memories surfacing, already
+ * lived, with a reminder not to quote them back: verbatim text in the
+ * prompt is easy for a model to parrot. Each line reads "Rumi remembers:",
+ * not "Rumi:", so a first-person line can't pass for something said now.
  *
  * A memory points at its message by seq, the way the story so far does:
  * a branch keeps the memories from before it branched, and rewinding past
@@ -26,7 +27,7 @@ export const MEMORIES_TITLE = "What comes to mind";
 
 /** How the block opens, before the memories. */
 export const MEMORIES_LEAD =
-  "Moments these characters carry with them, as they remember them. Let them shape what each one notices, says or holds back. Don't quote them or retell them; they come to mind, they aren't news.";
+  "Moments these characters have already lived, earlier in this story, as each of them remembers it now. They are memories, not dialogue and not new events. Let them color what each one notices, feels, says or holds back, under the surface; never quote them, retell them or have anyone say these lines aloud.";
 
 export const RECALLS: Recall[] = ["off", "on", "full"];
 
@@ -54,14 +55,15 @@ export function memoriesText(memories: Memory[], names: Map<string, string>, ons
     const why = m.why.trim();
     const full = m.recall === "full";
     if (!why && !full) continue;
-    let line = why ? `- ${joinNames(who)}: ${why}` : `- ${joinNames(who)} remember${who.length === 1 ? "s" : ""} this moment:`;
+    const remember = `${joinNames(who)} remember${who.length === 1 ? "s" : ""}`;
+    let line = why ? `- ${remember}: ${why}` : `- ${remember} this moment:`;
     if (full) {
       const quoted = m.quote
         .trim()
         .split("\n")
         .map((l) => `  > ${l}`.trimEnd())
         .join("\n");
-      line += why ? `\n  The moment, as it happened:\n${quoted}` : `\n${quoted}`;
+      line += why ? `\n  The moment, as it happened then:\n${quoted}` : `\n${quoted}`;
     }
     lines.push(line);
   }

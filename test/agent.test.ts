@@ -680,7 +680,7 @@ describe("bookmarked memories, for the agent", () => {
 
     const edit = ws.write("chats/Night Market/memories/1", "Twice, because last time I forgot the bridge.", ctx);
     expect(store.memories(chat.id)[0]!.why).toBe("Twice, because last time I forgot the bridge.");
-    expect(store.blocks(chat.id).find((b) => b.kind === "memories")!.content).toContain("- Ada Vale: Twice, because last time I forgot the bridge.");
+    expect(store.blocks(chat.id).find((b) => b.kind === "memories")!.content).toContain("- Ada Vale remembers: Twice, because last time I forgot the bridge.");
     ws.revert(edit.id);
     expect(store.memories(chat.id)[0]!.why).toBe("");
   });

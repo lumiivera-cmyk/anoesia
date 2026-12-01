@@ -922,13 +922,13 @@ describe("bookmarked memories", () => {
 
     await call("PATCH", `/api/memories/${made.data.id}`, { why: "I gave her the trick Mom gave me, and it worked." });
     let text = await comesToMind();
-    expect(text).toStartWith("## What comes to mind\n\nMoments these characters carry with them");
-    expect(text).toContain("- Ada Vale: I gave her the trick Mom gave me, and it worked.");
+    expect(text).toStartWith("## What comes to mind\n\nMoments these characters have already lived");
+    expect(text).toContain("- Ada Vale remembers: I gave her the trick Mom gave me, and it worked.");
     expect(text).not.toContain(quote);
 
     await call("PATCH", `/api/memories/${made.data.id}`, { recall: "full" });
     text = await comesToMind();
-    expect(text).toContain(`The moment, as it happened:\n  > ${quote}`);
+    expect(text).toContain(`The moment, as it happened then:\n  > ${quote}`);
 
     // Offstage, their memories stay out with the rest of their card; off is off.
     await call("PATCH", `/api/chats/${chat.id}`, { offstage: [ada] });
