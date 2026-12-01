@@ -244,6 +244,36 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE chats ADD COLUMN summary_keep INTEGER NOT NULL DEFAULT 50;
   ALTER TABLE chats ADD COLUMN summary_auto INTEGER NOT NULL DEFAULT 1;
   `,
+
+  // 13: what a story export needs (src/export.ts). Which chat a branch
+  // came from and at which message; the messages a rewind cut (kept out of
+  // the chat, only for the export); and a log of your own prompt edits (the
+  // agent's are in agent_edits already).
+  `
+  ALTER TABLE chats ADD COLUMN branch_of TEXT;
+  ALTER TABLE chats ADD COLUMN branch_seq INTEGER;
+
+  CREATE TABLE rewound (
+    id         TEXT PRIMARY KEY,
+    chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    after_seq  INTEGER NOT NULL,       -- the message rewound to; these came after it
+    messages   TEXT NOT NULL,          -- JSON: the cut messages' rows
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX rewound_chat ON rewound(chat_id);
+
+  CREATE TABLE prompt_history (
+    id         TEXT PRIMARY KEY,
+    chat_id    TEXT,                   -- the chat whose block or cast it was (null: a card or the main prompt)
+    card_id    TEXT,                   -- for a card's field
+    target     TEXT NOT NULL,          -- main, field:<id>, block:<id>, order:<chat>, cast:<chat>
+    label      TEXT NOT NULL,          -- what it is, in words ("Rumi / Description")
+    before     TEXT,                   -- JSON of what changed, as it was (null: it was made)
+    after      TEXT,                   -- and as it became (null: it was removed)
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX prompt_history_time ON prompt_history(created_at);
+  `,
 ];
 
 /** Open (or create) the database at `path` and bring its layout up to date. */
