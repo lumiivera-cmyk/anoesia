@@ -163,12 +163,12 @@ export interface Photo {
 /** Lacquer finishes: opaque, 72% with a blur, or 50% with a lighter blur. */
 export type Finish = "roiro" | "tamenuri" | "shunkei";
 
-/** The app's material: lacquer panes, or selenite crystal plates. */
-export type Material = "lacquer" | "selenite";
+/** The app's look: lacquer everywhere, or glass on the chat screen (lacquer stays on every read or edit surface). */
+export type Material = "lacquer" | "glass";
 
 export interface Background {
   material: Material;
-  /** An uploaded photo's id, or "none" (selenite shows its neon tubes then). */
+  /** An uploaded photo's id, or "none". */
   photo: string;
   finish: Finish;
   /** How far the photo's hue tints the lacquer, 0 to 1. */
@@ -177,6 +177,8 @@ export interface Background {
   dim: number;
   /** How dark the reading column is over the photo, 0.3 to 0.95; null for the default (0.72 wide, 0.7 on a phone). */
   window: number | null;
+  /** How hard the glass bends the photo, 0 to 1.5 (glass only). */
+  bend: number;
 }
 
 /**
