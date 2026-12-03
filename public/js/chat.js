@@ -29,6 +29,7 @@ import { icon } from "./icons.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
 import { isOffstage, openScene, stageLine, toggleStage } from "./scene.js";
 import { renderSide } from "./side.js";
+import { syncGlass } from "./glasslook.js";
 
 // ------------------------------------------------------------------ opening
 
@@ -140,6 +141,7 @@ function renderMessages(scrollToEnd) {
     box.innerHTML = state.chats.length
       ? `<div class="empty raised"><p class="disp">Pick a chat</p><p class="meta">Your chats are in the list${isPhone() ? " under the menu button" : " on the left"}.</p></div>`
       : `<div class="empty raised"><p class="disp">No chats yet</p><p class="meta">Start one, then add your cards to its cast.</p><button type="button" class="btn btn-primary press" data-empty-new>${icon.plus(16)} new chat</button></div>`;
+    syncGlass();
     return;
   }
   const lastReply = state.messages.at(-1)?.role === "assistant" ? state.messages.at(-1) : null;
@@ -157,6 +159,7 @@ function renderMessages(scrollToEnd) {
   box.innerHTML = html;
   if (state.busy) drawLive();
   if (scrollToEnd || atEnd) scroller.scrollTop = scroller.scrollHeight;
+  syncGlass();
 }
 
 /** The line under the last message the story so far covers. */
@@ -174,6 +177,7 @@ function foldLineHtml() {
  */
 function liveHtml() {
   return `<article class="msg narrator live" aria-busy="true" aria-label="Narrator reply, being written">
+    <span class="stain" aria-hidden="true"></span><span class="lt" aria-hidden="true"></span>
     <div class="mhead"><span class="eyebrow">Narrator</span><span class="meta" role="status" data-live-status></span></div>
     <details class="thinking" data-live-thinking hidden${foldOpen ? " open" : ""}><summary>${icon.right(14)}<span data-live-thinking-label>thinking</span></summary><div class="thinking-body" data-live-reasoning></div></details>
     <div class="msg-body" data-live-text></div>
@@ -368,6 +372,7 @@ function messageHtml(m, isLastReply) {
   const phoneRow = !you && (isLastReply || versions) ? `<div class="phone-row">${versions}${regen}${isLastReply ? `<span class="meta">tap a message for more</span>` : ""}</div>` : "";
   const thinking = !you && m.reasoning && !echoes(m.reasoning, m.content) ? `<details class="thinking"><summary>${icon.right(14)}<span>reasoning</span></summary><div class="thinking-body">${formatText(m.reasoning)}</div></details>` : "";
   return `<article class="msg ${you ? "you sunk" : "narrator"}" data-id="${m.id}" aria-label="${escapeHtml(label)}">
+    <span class="stain" aria-hidden="true"></span><span class="lt" aria-hidden="true"></span>
     ${head}
     ${thinking}
     <div class="msg-body">${formatText(m.content)}</div>

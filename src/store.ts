@@ -10,11 +10,11 @@ import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT } from "./prompt.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash } from "./summary.ts";
-import type { Background, BlockKind, StoryState, Card, CardField, Chat, FieldKey, Finish, Message, Photo, Profile, PromptBlock, ProviderId, ReasoningEffort, Settings } from "./types.ts";
+import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Message, Photo, Profile, PromptBlock, ProviderId, ReasoningEffort, Settings } from "./types.ts";
 
 const now = () => new Date().toISOString();
 
-export const DEFAULT_BACKGROUND: Background = { material: "lacquer", photo: "none", finish: "tamenuri", tint: 0.6, dim: 0.3, window: null };
+export const DEFAULT_BACKGROUND: Background = { material: "lacquer", photo: "none", finish: "tamenuri", tint: 0.6, dim: 0.3, window: null, bend: 0.6 };
 
 const DEFAULT_SETTINGS: Settings = {
   rpProfileId: "",
@@ -71,7 +71,7 @@ export class Store {
     const rows = this.db.query("SELECT key, value FROM settings").all() as { key: string; value: string }[];
     const out: Settings = { ...DEFAULT_SETTINGS };
     for (const row of rows) if (row.key in out) (out as unknown as Row)[row.key] = JSON.parse(row.value);
-    out.background = { ...DEFAULT_BACKGROUND, ...out.background };
+    out.background = backgroundFromStore(out.background);
     // A photo that's gone (or one of the old built-in names) shows as none.
     if (out.background.photo !== "none" && !this.findPhoto(out.background.photo)) out.background.photo = "none";
     if (out.rpProfileId && !this.findProfile(out.rpProfileId)) out.rpProfileId = "";
@@ -938,6 +938,20 @@ function colourInput(value: unknown): string {
   return hex;
 }
 
+const MATERIALS: Material[] = ["lacquer", "glass"];
+
+/**
+ * A stored background, filled in with the defaults. Selenite was retired:
+ * a background saved in it comes back as lacquer, and selenite's own
+ * readable dim (0.35) goes back to lacquer's.
+ */
+function backgroundFromStore(stored: unknown): Background {
+  const { material, ...rest } = (stored ?? {}) as Partial<Omit<Background, "material">> & { material?: string };
+  const out: Background = { ...DEFAULT_BACKGROUND, ...rest, material: MATERIALS.includes(material as Material) ? (material as Material) : "lacquer" };
+  if (material === "selenite" && out.dim === 0.35) out.dim = DEFAULT_BACKGROUND.dim;
+  return out;
+}
+
 function backgroundInput(raw: unknown, current: Background): Background {
   if (typeof raw !== "object" || raw === null) throw new ValidationError("The background settings must be an object.");
   const b = raw as Row;
@@ -946,15 +960,16 @@ function backgroundInput(raw: unknown, current: Background): Background {
     if (typeof b.photo !== "string" || !b.photo) throw new ValidationError("The background photo is a photo's id, or none.");
     out.photo = b.photo;
   }
-  if (b.material !== undefined) {
-    if (b.material !== "lacquer" && b.material !== "selenite") throw new ValidationError("The material is lacquer or selenite.");
-    out.material = b.material;
+  // An old open page may still send selenite: it's retired, so it's ignored.
+  if (b.material !== undefined && b.material !== "selenite") {
+    if (!MATERIALS.includes(b.material as Material)) throw new ValidationError("The material is lacquer or glass.");
+    out.material = b.material as Material;
   }
   if (b.finish !== undefined) {
     if (!FINISHES.includes(b.finish as Finish)) throw new ValidationError("The finish is roiro, tamenuri or shunkei.");
     out.finish = b.finish as Finish;
   }
-  const range = (key: "tint" | "dim", min: number, max: number) => {
+  const range = (key: "tint" | "dim" | "bend", min: number, max: number) => {
     if (b[key] === undefined) return;
     const n = Number(b[key]);
     if (typeof b[key] !== "number" || !Number.isFinite(n) || n < min || n > max) throw new ValidationError(`${key} goes from ${min} to ${max}.`);
@@ -962,6 +977,7 @@ function backgroundInput(raw: unknown, current: Background): Background {
   };
   range("tint", 0, 1);
   range("dim", 0, 0.8);
+  range("bend", 0, 1.5);
   if (b.window !== undefined) {
     if (b.window === null) out.window = null;
     else if (typeof b.window !== "number" || b.window < 0.3 || b.window > 0.95) throw new ValidationError("window goes from 0.3 to 0.95.");
