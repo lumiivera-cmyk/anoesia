@@ -9,6 +9,7 @@ import {
   attempt,
   cardById,
   escapeHtml,
+  fitText,
   formatText,
   gem,
   go,
@@ -426,7 +427,7 @@ async function act(what, m, article, opener) {
     const ok = await confirmDialog({
       title: "Rewind to here?",
       body: [
-        after === 1 ? "The message after this one goes for good." : `The ${after} messages after this one go for good, with all their versions.`,
+        after === 1 ? "The message after this one leaves the chat for good (a copy stays in the story export)." : `The ${after} messages after this one leave the chat for good, with all their versions (a copy stays in the story export).`,
         m.storySaved
           ? "The chat\u2019s notes and who\u2019s onstage go back to how they were at this message."
           : "This message is from before notes were saved with each message, so the notes and cast stay as they are now. Check \u201cRight now\u201d if the story moved on after this point.",
@@ -494,12 +495,8 @@ function startEdit(article, m) {
     <div class="edit-buttons"><button type="button" class="btn ghost press" data-cancel>cancel</button><button type="submit" class="btn btn-primary press">save</button></div></form>`;
   const form = body.querySelector("form");
   const area = form.querySelector("textarea");
-  const fit = () => {
-    area.style.height = "auto";
-    area.style.height = `${area.scrollHeight + 4}px`;
-  };
-  area.addEventListener("input", fit);
-  fit();
+  area.addEventListener("input", () => fitText(area, { pad: 4, reveal: true }));
+  fitText(area, { pad: 4 });
   area.focus();
   form.querySelector("[data-cancel]").addEventListener("click", () => renderMessages(false));
   area.addEventListener("keydown", (e) => {
@@ -547,8 +544,7 @@ async function send(event) {
 
 function autosize() {
   const input = $("composer-input");
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight + 2, Math.round(innerHeight * 0.4))}px`;
+  fitText(input, { max: Math.round(innerHeight * 0.4) });
 }
 
 // ------------------------------------------------------------- chat settings
@@ -593,6 +589,9 @@ function renderChatSettings() {
         }</select></div>
         <button type="button" class="btn raised press" id="cast-add-go" disabled>${icon.plus(16)} add</button>
       </div>
+      <h3 class="eyebrow">story export</h3>
+      <p class="meta small">One file with this whole story: this chat and every branch of it, every version of every message with its reasoning, the notes as they stood at each message, what rewinds cut, the cast's cards, prompt edits, and every agent conversation that changed it. Made to be read by Claude or another model.</p>
+      <a class="btn raised press" id="export-story" href="api/chats/${chat.id}/export" download>${icon.import(16)} export story</a>
     </div>
     <footer class="dlg-foot">
       <button type="button" class="btn btn-quiet-danger press" id="delete-chat">${icon.trash()} delete this chat</button>
@@ -623,6 +622,7 @@ function wireChatDialog() {
       if (id) saveCast([...state.chat.cast, id]);
       return;
     }
+    if (e.target.closest("#export-story")) return; // the browser downloads it
     if (e.target.closest("a[href]")) return closeOverlay(d, "replace");
     if (e.target.closest("#delete-chat")) {
       const chat = state.chat;

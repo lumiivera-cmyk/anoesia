@@ -165,6 +165,11 @@ export class AgentStore {
     return (this.db.query(sql).all(...args) as Row[]).map(toEdit);
   }
 
+  /** Every change ever logged, oldest first (for the story export). */
+  allEdits(): AgentEdit[] {
+    return (this.db.query("SELECT * FROM agent_edits ORDER BY created_at, rowid").all() as Row[]).map(toEdit);
+  }
+
   edit(id: string): AgentEdit {
     const row = this.db.query("SELECT * FROM agent_edits WHERE id = ?").get(id) as Row | null;
     if (!row) throw new NotFoundError("change");

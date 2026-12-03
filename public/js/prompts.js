@@ -17,7 +17,7 @@
  * that changes blocks (role, switch, drag, the agent) saves typed text first.
  */
 
-import { $, api, approxTokens, attempt, cardById, escapeHtml, fmt, gem, isPhone, loadState, macroHtml, personaOf, state, timeLabel, tokChip } from "./core.js";
+import { $, api, approxTokens, attempt, cardById, escapeHtml, fitText, fmt, gem, isPhone, loadState, macroHtml, personaOf, state, timeLabel, tokChip } from "./core.js";
 import { macroBarHtml, unknownNote, wireMacroBar } from "./editor.js";
 import { icon } from "./icons.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
@@ -754,10 +754,9 @@ function afterChange(focusSelector) {
 // ----------------------------------------------------------- typing, saving
 
 /** Grow a text box with its text, where the browser can't (field-sizing). */
-function autosize(area) {
+function autosize(area, reveal = false) {
   if (CSS.supports?.("field-sizing", "content")) return;
-  area.style.height = "auto";
-  area.style.height = `${area.scrollHeight + 2}px`;
+  fitText(area, { reveal });
 }
 
 function onInput(e) {
@@ -769,7 +768,7 @@ function onInput(e) {
   if (!b) return;
   if (area) {
     b.content = area.value;
-    autosize(area);
+    autosize(area, true);
     const note = $("block-list").querySelector(`[data-note-of="${id}"]`);
     const text = unknownNote(b.content);
     if (note) {

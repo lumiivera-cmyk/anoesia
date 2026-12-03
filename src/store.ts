@@ -400,6 +400,7 @@ export class Store {
     this.chat(id);
     this.db.query("DELETE FROM chats WHERE id = ?").run(id);
     this.db.query("DELETE FROM macro_vars WHERE scope = ?").run(id);
+    this.db.query("DELETE FROM prompt_history WHERE chat_id = ?").run(id);
   }
 
   private touch(chatId: string): void {
@@ -752,7 +753,9 @@ export class Store {
     const id = newId();
     const at = now();
     this.db.transaction(() => {
-      this.db.query("INSERT INTO chats (id, name, created_at, updated_at, summary_through, summary_hash, summary_keep, summary_auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, name, at, at, from.summary.through, from.summary.hash, from.summary.keep, from.summary.auto ? 1 : 0);
+      this.db
+        .query("INSERT INTO chats (id, name, created_at, updated_at, summary_through, summary_hash, summary_keep, summary_auto, branch_of, branch_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, name, at, at, from.summary.through, from.summary.hash, from.summary.keep, from.summary.auto ? 1 : 0, chatId, seq);
       this.db.query("INSERT INTO chat_cast (chat_id, card_id, position, onstage) SELECT ?, card_id, position, onstage FROM chat_cast WHERE chat_id = ?").run(id, chatId);
       const blocks = this.db.query("SELECT * FROM prompt_blocks WHERE chat_id = ? ORDER BY position").all(chatId) as Row[];
       const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -776,8 +779,9 @@ export class Store {
   }
 
   /**
-   * Rewind a chat to one of its messages: every message after it goes, for
-   * good. The message itself stays. The chat's notes and who's offstage go
+   * Rewind a chat to one of its messages: every message after it leaves
+   * the chat for good (a copy is kept only for the story export). The
+   * message itself stays. The chat's notes and who's offstage go
    * back to how they stood at that message, when they were saved there
    * (messages from before they were saved leave them as they are). Returns
    * how many went, and whether the story went back too.
@@ -790,6 +794,9 @@ export class Store {
     const story = this.storyAt(messageId);
     let removed = 0;
     this.db.transaction(() => {
+      // The cut messages leave the chat, but a copy is kept for the story export (src/export.ts).
+      const cut = this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq > ? ORDER BY seq").all(chatId, seq) as Row[];
+      if (cut.length) this.db.query("INSERT INTO rewound (id, chat_id, after_seq, messages, created_at) VALUES (?, ?, ?, ?, ?)").run(newId(), chatId, seq, JSON.stringify(cut), now());
       removed = this.db.query("DELETE FROM messages WHERE chat_id = ? AND seq > ?").run(chatId, seq).changes;
       if (story && removed) this.restoreStory(chatId, story);
       this.dropSummaryPast(chatId, seq);

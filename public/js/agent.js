@@ -11,7 +11,7 @@
  *   Files    agent/index.md, personality.md, notes/, chats/<chat>/
  */
 
-import { $, api, attempt, escapeHtml, formatText, loadState, sendsOnEnter, state } from "./core.js";
+import { $, api, attempt, escapeHtml, fitText, formatText, loadState, sendsOnEnter, state } from "./core.js";
 import { openChat, readEvents, renderChat as renderRoleplay } from "./chat.js";
 import { icon } from "./icons.js";
 import { confirmDialog } from "./overlay.js";
@@ -669,12 +669,8 @@ function startEdit(m) {
     <div class="row end"><button type="button" class="btn ghost press" data-edit-cancel>cancel</button><button type="submit" class="btn btn-primary press">${yours ? "send again" : "save"}</button></div></form>`;
   const form = box.querySelector("form");
   const area = form.querySelector("textarea");
-  const fit = () => {
-    area.style.height = "auto";
-    area.style.height = `${area.scrollHeight + 4}px`;
-  };
-  area.addEventListener("input", fit);
-  fit();
+  area.addEventListener("input", () => fitText(area, { pad: 4, reveal: true }));
+  fitText(area, { pad: 4 });
   area.focus();
   form.querySelector("[data-edit-cancel]").addEventListener("click", () => renderChat());
   area.addEventListener("keydown", (e) => {
