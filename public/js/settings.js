@@ -21,6 +21,7 @@ import { icon } from "./icons.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
 import { applyBackground, belowReadable, FINISHES, preparePhoto, READABLE_DIM, readable, windowDefault } from "./theme.js";
 import { openAgentTab } from "./agent.js";
+import { DEFAULT_BEND, previewFollow, previewGlass } from "./glasslook.js";
 
 const SECTIONS = {
   connections: { name: "Connections", icon: icon.plug },
@@ -126,7 +127,8 @@ function summary(key) {
   }
   if (key === "look") {
     const photo = state.photos.find((p) => p.id === bg().photo);
-    return { text: `lacquer · ${bg().finish} · ${photo ? photo.name : "no photo"}${belowReadable(bg()) ? " · below readable" : ""}`, bad: false };
+    const look = bg().material === "glass" ? "glass" : `lacquer · ${bg().finish}`;
+    return { text: `${look} · ${photo ? photo.name : "no photo"}${belowReadable(bg()) ? " · below readable" : ""}`, bad: false };
   }
   if (key === "agent") return { text: "edits directly, all logged", bad: false };
   if (key === "login") {
@@ -168,6 +170,7 @@ function render() {
     $("settings-body").innerHTML = { connections: connectionsHtml, profile: editorHtml, look: lookHtml, agent: agentHtml, typing: typingHtml, login: loginHtml }[ui.section]();
     afterRender();
   }
+  previewGlass(!sectionsMode && ui.section === "look" ? $("settings-body").querySelector(".lk-preview") : null);
 }
 
 /** Redraw the section's content, keeping the scroll place and focus. */
@@ -184,7 +187,7 @@ function redraw() {
 /** A selector that finds the same control again after a redraw. */
 function focusKey(el) {
   if (el.id) return `#${CSS.escape(el.id)}`;
-  for (const attr of ["data-assign", "data-photo", "data-finish", "data-provider", "data-effort", "data-enter", "data-setup", "data-test", "data-fix", "data-readable", "data-more", "data-logout"]) {
+  for (const attr of ["data-assign", "data-photo", "data-finish", "data-provider", "data-effort", "data-enter", "data-setup", "data-test", "data-fix", "data-readable", "data-more", "data-material", "data-logout"]) {
     if (el.hasAttribute(attr)) return `[${attr}="${CSS.escape(el.getAttribute(attr))}"]`;
   }
   return null;
@@ -657,6 +660,7 @@ async function assign(job, id) {
 
 function lookHtml() {
   const b = bg();
+  const glass = b.material === "glass";
   const photo = state.photos.find((p) => p.id === b.photo);
   const wDef = windowDefault();
   const tick = (v, lo, hi) => ((v - lo) / (hi - lo)).toFixed(4);
@@ -676,16 +680,27 @@ function lookHtml() {
     .join("");
   return `${sechead("Look")}
     <p class="secsub">Everything behind and around the story. The preview shows exactly how a chat will look. This page follows along, but never gets harder to read than the defaults, so you can always find your way back.</p>
-    <div class="lk-preview" role="img" aria-label="Preview of a chat with these settings">
+    <div class="lk-preview${glass ? " pv-glass" : ""}" role="img" aria-label="Preview of a chat with these settings">
       ${photo ? `<img class="pv-img" src="${escapeHtml(photo.url)}" alt="" style="object-position:${escapeHtml(photo.position)}" />` : ""}
       <div class="pv-dim"></div>
       <div class="pv-col glass" aria-hidden="true"><span class="eyebrow">chats</span>${state.chats
         .slice(0, 3)
         .map((c, i) => `<span class="${i ? "pv-other" : "pv-cur"}">${escapeHtml(c.name)}</span>`)
         .join("")}</div>
-      <div class="pv-story ${photo ? "on-photo" : ""}"><span class="eyebrow">narrator</span>By the time they reach the roof, the rain has turned the whole district into a mirror. Rumi stops at the railing and doesn't look back.</div>
+      <div class="pv-story ${photo ? "on-photo" : ""}">${glass ? '<span class="lt" aria-hidden="true"></span>' : ""}<span class="eyebrow">narrator</span>By the time they reach the roof, the rain has turned the whole district into a mirror. Rumi stops at the railing and doesn't look back.</div>
     </div>
     <p class="readnote" role="status" id="readnote" data-below="${belowReadable(b)}">${readnoteHtml()}</p>
+    <div class="grouphead"><h3 class="eyebrow" id="mat-h">material</h3></div>
+    <div class="mat-grid" role="radiogroup" aria-labelledby="mat-h">
+      <button type="button" class="choice raised mat press" ${choice(!glass)} data-material="lacquer"><span class="sw sw-lacquer" aria-hidden="true"></span>${chk}<span class="n">Lacquer</span><span class="d">warm and solid; retints to your photo</span></button>
+      <button type="button" class="choice raised mat press" ${choice(glass)} data-material="glass"><span class="sw sw-glass" aria-hidden="true">${photo ? `<img src="${escapeHtml(photo.url)}" alt="" style="object-position:${escapeHtml(photo.position)}" />` : ""}<span class="sw-drop"></span></span>${chk}<span class="n">Glass</span><span class="d">the chat's bubbles and controls bend your photo</span></button>
+    </div>
+    ${glass && !photo ? `<p class="meta note">Glass bends the photo behind it, so it needs one: pick or add a photo below.</p>` : ""}
+    ${
+      glass
+        ? `<div class="setgroup">${lookSlider({ id: "lk-bend", key: "bend", label: "Bend", hint: "how far the glass bends the photo at its edges", value: b.bend ?? DEFAULT_BEND, min: 0, max: 1.5, step: 0.05, ends: ["flat", "strong"], tick: tick(DEFAULT_BEND, 0, 1.5) })}</div>`
+        : ""
+    }
     <div class="grouphead"><h3 class="eyebrow" id="photo-h">photo</h3><span class="meta">behind everything</span></div>
     <div class="photo-grid2" role="radiogroup" aria-labelledby="photo-h">
       <button type="button" class="choice photo press" ${choice(b.photo === "none")} data-photo="none" aria-label="no photo"><span class="img sunk plain" aria-hidden="true">plain</span>${chk}<span class="cap">no photo</span></button>${photos}
@@ -693,7 +708,7 @@ function lookHtml() {
     </div>
     <p class="meta note" id="photo-status" role="status">${state.photos.length ? "" : "Add a photo of your own to sit behind the app. It's kept on your server, not shared."}</p>
     ${photo ? `<button type="button" class="btn btn-quiet-danger press rm-photo" data-remove-photo="${photo.id}">${icon.trash()}remove “${escapeHtml(photo.name)}”</button>` : ""}
-    <div class="grouphead"><h3 class="eyebrow" id="fin-h">lacquer</h3></div>
+    <div class="grouphead"><h3 class="eyebrow" id="fin-h">lacquer</h3>${glass ? `<span class="meta">the sidebar, sheets and pages</span>` : ""}</div>
     <div class="fin-grid" role="radiogroup" aria-labelledby="fin-h">${finishes}</div>
     <div class="setgroup">
       ${lookSlider({ id: "lk-tint", key: "tint", label: "Tint", hint: "how much of the photo's colour the lacquer takes on", value: b.tint, min: 0, max: 1, step: 0.05, ends: ["plain black", "the photo's colour"] })}
@@ -702,7 +717,7 @@ function lookHtml() {
       <button type="button" class="btn press ${belowReadable(b) ? "raised" : "ghost"}" data-readable aria-label="${READABLE_LABEL}">${icon.reset()}back to readable</button></div>
     <div class="setgroup">
       ${lookSlider({ id: "lk-dim", key: "dim", label: "Dim", hint: "darkens the photo everywhere. The mark is the readable default.", value: b.dim, min: 0, max: 0.8, step: 0.05, ends: ["photo as it is", "nearly black"], tick: tick(READABLE_DIM, 0, 0.8) })}
-      ${lookSlider({ id: "lk-win", key: "window", label: "Reading column", hint: "how dark the column behind the story is. The mark is the readable default.", value: win(), min: 0.3, max: 0.95, step: 0.01, ends: ["see-through", "solid"], tick: tick(wDef, 0.3, 0.95) })}
+      ${lookSlider({ id: "lk-win", key: "window", label: "Reading column", hint: glass ? "how dark the column behind the text is on pages. In glass, the chat's bubbles carry the story instead." : "how dark the column behind the story is. The mark is the readable default.", value: win(), min: 0.3, max: 0.95, step: 0.01, ends: ["see-through", "solid"], tick: tick(wDef, 0.3, 0.95) })}
     </div>`;
 }
 
@@ -745,6 +760,7 @@ function saveBackground(change, redrawAfter = false) {
   if (redrawAfter) redraw();
   else {
     paintPreview();
+    previewFollow();
     const note = $("readnote");
     const below = belowReadable(bg());
     if (note && note.dataset.below !== String(below)) {
@@ -1022,6 +1038,10 @@ export function wireSettings() {
     // look
     if (btn.dataset.photo) return saveBackground({ photo: btn.dataset.photo }, true);
     if (btn.dataset.finish) return saveBackground({ finish: btn.dataset.finish }, true);
+    if (btn.dataset.material) {
+      if (btn.dataset.material === bg().material) return;
+      return saveBackground({ material: btn.dataset.material }, true);
+    }
     if (btn.hasAttribute("data-readable")) return saveBackground(readable(), true);
     if (btn.dataset.removePhoto) {
       const photo = state.photos.find((p) => p.id === btn.dataset.removePhoto);

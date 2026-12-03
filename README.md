@@ -112,6 +112,17 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   than the readable defaults, so you can always read your way back; the
   preview shows the real result. Each card has a bead colour: violet, blue, pink or any
   colour from the picker.
+- **The glass look**: Settings → Look → material: glass. On the chat screen,
+  every message is a glass bubble that bends your photo at its edges (one
+  WebGL layer drawn from the photo itself, its dim and framing baked in), and
+  the header pieces and the composer float over the messages as bend-only
+  SVG glass. Your messages are clear; the narrator's replies are stained in
+  the colour of the card onstage when only one is. Pages you read or write on
+  (prompts, cards, settings, notes, the agent) stay lacquer. It needs a photo,
+  and bends as hard as the Bend slider says. The engine is
+  `public/js/glass/engine.js`, kept free of imports so it can be copied
+  between Anoesia and Amaedori; open the app once with `?dev=1` for a live
+  FPS readout and the FPS test on the chat screen (`?dev=0` hides them).
 - **The cards page**: every card by kind, its fields in send order (drag the
   bumps, use the arrow keys, or tap them for move options), where it's used,
   and what deleting it would take with it. Reordering a card's fields also

@@ -27,6 +27,7 @@ with NumPy and Pillow.
 node scripts/ui-check/hunt.cjs                 # every screen
 node scripts/ui-check/hunt.cjs "phone prompts" # screens whose name contains this
 NOCLICK=1 node scripts/ui-check/hunt.cjs       # skip the (slow) click test
+LOOK=glass node scripts/ui-check/hunt.cjs      # the chat screens in the glass look
 python3 scripts/ui-check/contrast.py /tmp/anoesia-ui-check/results.json
 ```
 

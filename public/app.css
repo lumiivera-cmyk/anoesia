@@ -731,6 +731,10 @@ dialog.mpick[open]{display:flex}
 .lk-preview .pv-story{position:absolute;left:150px;right:0;top:0;bottom:0;padding:22px 28px;box-sizing:border-box;font-size:var(--fs-lg);line-height:1.68;color:var(--ink-1);overflow:hidden}
 .lk-preview .pv-story.on-photo{background:rgba(5,5,8,var(--pv-win,.72))}
 .lk-preview .pv-story .eyebrow{display:block;margin-bottom:6px;font-size:var(--fs-2xs)}
+/* the preview in glass: its story is a glass bubble (a WebGL layer of its own, js/glasslook.js) */
+.lk-preview.pv-glass .pv-story{left:166px;right:16px;top:18px;bottom:auto;max-height:calc(100% - 36px);padding:14px 18px 16px;border-radius:18px 18px 18px 6px;background:rgba(10,8,18,.2);box-shadow:0 1px 1px rgba(0,0,0,.4),0 12px 24px rgba(0,0,0,.5),0 10px 18px -12px rgba(255,255,255,.14);text-shadow:0 1px 2px rgba(0,0,0,.8),0 0 8px rgba(0,0,0,.45);font-size:var(--fs-md);line-height:1.6}
+.lk-preview.pv-glass .pv-story>.lt{position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(80px 16px at 24% 0%,rgba(255,255,255,.24),rgba(255,255,255,0));box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px -12px rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.12)}
+.lk-preview.pv-glass .pv-story>:not(.lt){position:relative}
 .readnote{display:flex;align-items:center;gap:10px;margin:12px 0 0;font-size:var(--fs-sm);line-height:20px;min-height:44px}
 .readnote .warn-txt{color:var(--danger-ink)}
 .readnote .ok-txt{color:var(--ink-3)}
@@ -740,8 +744,15 @@ dialog.mpick[open]{display:flex}
 .choice[aria-disabled="true"]{cursor:default}
 .choice .chk{position:absolute;right:8px;top:8px;width:22px;height:22px;border-radius:50%;display:none;place-items:center;background:var(--ink-1);color:#0A0A0F}
 .choice[aria-checked="true"] .chk{display:grid}
-.fin .n{font-size:var(--fs-md);font-weight:700;line-height:21px}
-.fin .d{font-size:var(--fs-xs);line-height:17px;color:var(--ink-4)}
+.mat-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mat{padding:14px 14px 12px;display:flex;flex-direction:column;gap:4px}
+.mat .sw{height:46px;border-radius:12px;margin-bottom:6px}
+.sw-lacquer{background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0) 45%),radial-gradient(120% 90% at 30% 0%,rgba(255,255,255,.10),rgba(255,255,255,0) 60%),var(--lac,#241C2E);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -10px 16px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.1)}
+.sw-glass{position:relative;overflow:hidden;background:radial-gradient(60% 90% at 25% 30%,rgba(168,108,255,.7),rgba(168,108,255,0)),radial-gradient(50% 80% at 80% 75%,rgba(77,184,255,.6),rgba(77,184,255,0)),#14121C;box-shadow:0 0 0 1px rgba(255,255,255,.1)}
+.sw-glass img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.sw-glass .sw-drop{position:absolute;left:16%;right:16%;top:20%;bottom:20%;border-radius:12px 12px 12px 4px;background:radial-gradient(40px 8px at 24% 0%,rgba(255,255,255,.3),rgba(255,255,255,0)),rgba(10,8,18,.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 .5px rgba(255,255,255,.2),0 6px 12px rgba(0,0,0,.45)}
+.mat .n,.fin .n{font-size:var(--fs-md);font-weight:700;line-height:21px}
+.mat .d,.fin .d{font-size:var(--fs-xs);line-height:17px;color:var(--ink-4)}
 .photo-grid2{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .photo .img,.photo-add2 .img{display:block;width:100%;aspect-ratio:3/2;border-radius:14px;object-fit:cover;background:#0A0A0F;box-sizing:border-box}
 .photo .plain{display:grid;place-items:center;color:var(--ink-4);font-size:var(--fs-sm)}
@@ -798,8 +809,76 @@ html[data-view="settings"] .bg-dim{background:rgba(4,4,8,max(var(--dim,.3),.3))}
   .lk-preview{height:200px}
   .lk-preview .pv-col{display:none}
   .lk-preview .pv-story{left:0;padding:18px 20px}
+  .lk-preview.pv-glass .pv-story{left:14px;right:14px;padding:12px 16px 14px}
   .photo-grid2{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
   .fin-grid{gap:8px}
   .fin .d{display:none}
   .readnote{flex-wrap:wrap}
 }
+
+/* ------------------------------------------------------------ glass look
+   Settings → Look → glass (js/glasslook.js; the engine is js/glass/engine.js).
+   Only the chat screen changes. Bottom to top: the photo (.bg), the WebGL
+   canvas (.glass-gl, the bubbles' bent photo), the messages, then the
+   floating pieces (header and composer), each with its own SVG glass.
+   Nothing may sit between the photo and the canvas: the reading column isn't
+   drawn here. And never make the messages list or a bubble a stacking context
+   (z-index, transform, filter, opacity < 1, isolation, will-change,
+   contain: paint, a mask): the stained glass blends with the canvas through
+   them, and turns into a flat wash if anything is in between. */
+.msg>.stain,.msg>.lt{display:none}
+.glass-look .view-chat,.glass-look.has-photo .view-chat{background:none}
+.glass-look .chat-head,.glass-look .composer-wrap{position:absolute;left:0;right:0;z-index:10;background:none!important;border:0;box-shadow:none;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;pointer-events:none}
+.glass-look .chat-head{top:0;padding:14px 24px;gap:10px}
+.glass-look .composer-wrap{bottom:0}
+.glass-look .chat-head>*,.glass-look .composer-wrap>*{pointer-events:auto}
+.glass-look .msgs-scroll{position:absolute;inset:0;padding-top:calc(var(--glass-head,76px) + 10px);padding-bottom:calc(var(--glass-foot,120px) + 10px);-webkit-mask-image:none;mask-image:none}
+
+/* bubbles: smoke, stained glass (one card onstage), highlight, text */
+.glass-look #messages>.msg{border-radius:18px 18px 18px 6px;padding:14px 18px 16px;background:rgba(10,8,18,.2);box-shadow:0 1px 1px rgba(0,0,0,.4),0 12px 24px rgba(0,0,0,.5),0 10px 18px -12px rgba(255,255,255,.14);text-shadow:0 1px 2px rgba(0,0,0,.8),0 0 8px rgba(0,0,0,.45)}
+.glass-look #messages>.msg.you{border-radius:18px 18px 6px 18px}
+.glass-look #messages.lamp>.msg.narrator{background:linear-gradient(180deg,rgb(var(--lamp)/.12),rgb(var(--lamp)/.03)),rgba(10,8,18,.2)}
+.glass-look #messages>.msg>.stain,.glass-look #messages>.msg>.lt{position:absolute;inset:0;border-radius:inherit;pointer-events:none}
+.glass-look #messages.lamp>.msg.narrator>.stain{display:block;mix-blend-mode:color;background:rgb(var(--lamp)/.95)}
+.glass-look #messages>.msg>.lt{display:block;background:radial-gradient(80px 16px at 24% 0%,rgba(255,255,255,.24),rgba(255,255,255,0));box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px -12px rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.12)}
+.glass-look #messages.lamp>.msg.narrator>.lt{box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px -12px rgba(255,255,255,.16),inset 0 0 0 1px rgb(var(--edge)/.24)}
+/* the text paints above the stain and the highlight */
+.glass-look #messages>.msg>:not(.stain):not(.lt){position:relative}
+.glass-look #messages>.msg .eyebrow{color:var(--ink-3)}
+.glass-look .fold-line,.glass-look .scene-shift{text-shadow:0 1px 2px rgba(0,0,0,.8)}
+
+/* floating pieces (js/glass/engine.js glassControl): .fx bends what's behind, .lt lights the edge */
+.gpiece{position:relative;isolation:isolate;overflow:hidden;background:none!important;box-shadow:0 1px 1px rgba(0,0,0,.4),0 14px 30px rgba(0,0,0,.55),0 12px 20px -14px rgba(255,255,255,.16)!important;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.gpiece>.fx,.gpiece>.lt{position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;list-style:none;margin:0;padding:0}
+.gpiece>.fx{background:rgba(10,8,18,.2)}
+.gpiece-flat>.fx{background:rgba(10,8,18,.5);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.gpiece>.lt{background:radial-gradient(80px 16px at 24% 0%,rgba(255,255,255,.24),rgba(255,255,255,0));box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px -12px rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.12)}
+.gpiece.press:active{filter:none}
+#composer.gpiece:focus-within>.lt{box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px -12px rgba(255,255,255,.16),inset 0 0 0 1.5px var(--focus)}
+.glass-look .chat-title{border-radius:22px;padding:6px 18px 7px;flex:0 1 auto}
+.glass-look #cast-chips,.glass-look .chat-head .head-buttons{border-radius:22px;padding:3px;gap:2px;flex-wrap:nowrap}
+.glass-look #cast-chips:not(:has(>li:not(.fx):not(.lt))){display:none}
+.glass-look #cast-chips .chip,.glass-look .chat-head .head-buttons .raised{background:transparent;box-shadow:none}
+.glass-look #cast-chips .chip:hover,.glass-look .chat-head .head-buttons .raised:hover{background:rgba(255,255,255,.08)}
+.glass-look #composer{border-radius:22px}
+.glass-look #composer textarea::placeholder{color:var(--ink-4)}
+@media (max-width:899px){
+  .glass-look .chat-head{padding:max(8px,env(safe-area-inset-top)) 10px 8px;gap:8px}
+  .glass-look #open-drawer{width:44px;height:44px;border-radius:22px;flex:none}
+  .glass-look #phone-title{border-radius:22px;padding:3px 16px;flex:0 1 auto;margin-right:auto}
+  .glass-look .chat-head .head-buttons{padding:0 3px}
+  .glass-look .composer-wrap{padding:8px 10px max(10px,env(safe-area-inset-bottom))}
+}
+
+/* developer: the live FPS readout and the FPS test (open the app once with ?dev=1) */
+.glass-dev{position:fixed;right:10px;top:calc(env(safe-area-inset-top) + 78px);z-index:50;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.glass-dev[hidden]{display:none}
+.glass-dev .vfd{display:flex;align-items:baseline;gap:4px;min-width:64px;height:32px;padding:0 10px;border:0;border-radius:8px;background:#05060A;box-shadow:inset 0 0 0 1px rgba(77,184,255,.3),0 6px 14px rgba(0,0,0,.6);color:#7FE3FF;text-shadow:0 0 6px rgba(77,234,255,.8);font:700 15px/32px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;cursor:pointer}
+.glass-dev .vfd .low{color:var(--pink);text-shadow:0 0 6px rgba(255,79,216,.8)}
+.glass-dev .vfd-u{font-size:10px;opacity:.75}
+.gd-pop{width:240px;border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.gd-pop[hidden]{display:none}
+.gd-pop p{margin:0}
+.gd-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-bottom:6px}
+.gd-table th,.gd-table td{text-align:right;padding:3px 4px;font-size:var(--fs-sm)}
+.gd-table th:first-child{text-align:left}
