@@ -10,11 +10,11 @@ import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT } from "./prompt.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash } from "./summary.ts";
-import type { Background, BlockKind, StoryState, Card, CardField, Chat, FieldKey, Finish, Message, Photo, Profile, PromptBlock, ProviderId, ReasoningEffort, Settings } from "./types.ts";
+import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Message, Photo, Profile, PromptBlock, ProviderId, ReasoningEffort, Settings } from "./types.ts";
 
 const now = () => new Date().toISOString();
 
-export const DEFAULT_BACKGROUND: Background = { photo: "none", finish: "tamenuri", tint: 0.6, dim: 0.3, window: null };
+export const DEFAULT_BACKGROUND: Background = { material: "lacquer", photo: "none", finish: "tamenuri", tint: 0.6, dim: 0.3, window: null, bend: 0.6 };
 
 const DEFAULT_SETTINGS: Settings = {
   rpProfileId: "",
@@ -400,6 +400,7 @@ export class Store {
     this.chat(id);
     this.db.query("DELETE FROM chats WHERE id = ?").run(id);
     this.db.query("DELETE FROM macro_vars WHERE scope = ?").run(id);
+    this.db.query("DELETE FROM prompt_history WHERE chat_id = ?").run(id);
   }
 
   private touch(chatId: string): void {
@@ -752,7 +753,9 @@ export class Store {
     const id = newId();
     const at = now();
     this.db.transaction(() => {
-      this.db.query("INSERT INTO chats (id, name, created_at, updated_at, summary_through, summary_hash, summary_keep, summary_auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, name, at, at, from.summary.through, from.summary.hash, from.summary.keep, from.summary.auto ? 1 : 0);
+      this.db
+        .query("INSERT INTO chats (id, name, created_at, updated_at, summary_through, summary_hash, summary_keep, summary_auto, branch_of, branch_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, name, at, at, from.summary.through, from.summary.hash, from.summary.keep, from.summary.auto ? 1 : 0, chatId, seq);
       this.db.query("INSERT INTO chat_cast (chat_id, card_id, position, onstage) SELECT ?, card_id, position, onstage FROM chat_cast WHERE chat_id = ?").run(id, chatId);
       const blocks = this.db.query("SELECT * FROM prompt_blocks WHERE chat_id = ? ORDER BY position").all(chatId) as Row[];
       const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -776,8 +779,9 @@ export class Store {
   }
 
   /**
-   * Rewind a chat to one of its messages: every message after it goes, for
-   * good. The message itself stays. The chat's notes and who's offstage go
+   * Rewind a chat to one of its messages: every message after it leaves
+   * the chat for good (a copy is kept only for the story export). The
+   * message itself stays. The chat's notes and who's offstage go
    * back to how they stood at that message, when they were saved there
    * (messages from before they were saved leave them as they are). Returns
    * how many went, and whether the story went back too.
@@ -790,6 +794,9 @@ export class Store {
     const story = this.storyAt(messageId);
     let removed = 0;
     this.db.transaction(() => {
+      // The cut messages leave the chat, but a copy is kept for the story export (src/export.ts).
+      const cut = this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq > ? ORDER BY seq").all(chatId, seq) as Row[];
+      if (cut.length) this.db.query("INSERT INTO rewound (id, chat_id, after_seq, messages, created_at) VALUES (?, ?, ?, ?, ?)").run(newId(), chatId, seq, JSON.stringify(cut), now());
       removed = this.db.query("DELETE FROM messages WHERE chat_id = ? AND seq > ?").run(chatId, seq).changes;
       if (story && removed) this.restoreStory(chatId, story);
       this.dropSummaryPast(chatId, seq);
@@ -931,14 +938,16 @@ function colourInput(value: unknown): string {
   return hex;
 }
 
+const MATERIALS: Material[] = ["lacquer", "glass"];
+
 /**
  * A stored background, filled in with the defaults. Selenite was retired:
- * its `material` field is dropped, and its own readable dim (0.35) goes back
- * to lacquer's.
+ * a background saved in it comes back as lacquer, and selenite's own
+ * readable dim (0.35) goes back to lacquer's.
  */
 function backgroundFromStore(stored: unknown): Background {
-  const { material, ...rest } = (stored ?? {}) as Partial<Background> & { material?: string };
-  const out: Background = { ...DEFAULT_BACKGROUND, ...rest };
+  const { material, ...rest } = (stored ?? {}) as Partial<Omit<Background, "material">> & { material?: string };
+  const out: Background = { ...DEFAULT_BACKGROUND, ...rest, material: MATERIALS.includes(material as Material) ? (material as Material) : "lacquer" };
   if (material === "selenite" && out.dim === 0.35) out.dim = DEFAULT_BACKGROUND.dim;
   return out;
 }
@@ -951,11 +960,16 @@ function backgroundInput(raw: unknown, current: Background): Background {
     if (typeof b.photo !== "string" || !b.photo) throw new ValidationError("The background photo is a photo's id, or none.");
     out.photo = b.photo;
   }
+  // An old open page may still send selenite: it's retired, so it's ignored.
+  if (b.material !== undefined && b.material !== "selenite") {
+    if (!MATERIALS.includes(b.material as Material)) throw new ValidationError("The material is lacquer or glass.");
+    out.material = b.material as Material;
+  }
   if (b.finish !== undefined) {
     if (!FINISHES.includes(b.finish as Finish)) throw new ValidationError("The finish is roiro, tamenuri or shunkei.");
     out.finish = b.finish as Finish;
   }
-  const range = (key: "tint" | "dim", min: number, max: number) => {
+  const range = (key: "tint" | "dim" | "bend", min: number, max: number) => {
     if (b[key] === undefined) return;
     const n = Number(b[key]);
     if (typeof b[key] !== "number" || !Number.isFinite(n) || n < min || n > max) throw new ValidationError(`${key} goes from ${min} to ${max}.`);
@@ -963,6 +977,7 @@ function backgroundInput(raw: unknown, current: Background): Background {
   };
   range("tint", 0, 1);
   range("dim", 0, 0.8);
+  range("bend", 0, 1.5);
   if (b.window !== undefined) {
     if (b.window === null) out.window = null;
     else if (typeof b.window !== "number" || b.window < 0.3 || b.window > 0.95) throw new ValidationError("window goes from 0.3 to 0.95.");

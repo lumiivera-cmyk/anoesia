@@ -14,6 +14,7 @@ import { showCards, wireCards } from "./cards.js";
 import { showSettings, wireSettings } from "./settings.js";
 import { wireTextEditor } from "./editor.js";
 import { wireAgent } from "./agent.js";
+import { syncGlass, wireGlass } from "./glasslook.js";
 
 // ------------------------------------------------------------------ router
 
@@ -40,6 +41,7 @@ async function route() {
 function showView(name) {
   for (const v of ["chat", "prompts", "cards", "settings"]) $(`view-${v}`).hidden = v !== name;
   document.documentElement.dataset.view = name;
+  syncGlass();
   if (name !== "chat") $(`view-${name}`).querySelector("h1")?.focus({ preventScroll: true });
 }
 
@@ -59,6 +61,7 @@ async function start() {
   wireSettings();
   wireTextEditor();
   wireAgent();
+  wireGlass();
   $("confirm-icon").innerHTML = icon.trash(16);
   for (const h of document.querySelectorAll("h1")) h.tabIndex = -1;
   // Lets Android Chrome install Anoesia as a full-screen app (public/sw.js).

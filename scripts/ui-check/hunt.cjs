@@ -98,7 +98,10 @@ const LACQUER = {
     ["card delete", then(card("Ada"), tap("[data-delete-card]"))],
   ],
 };
-const SCREENS = LACQUER;
+// LOOK=glass: the chat screens (and Settings → Look) again in the glass look.
+const GLASS_SCREENS = /^(chat|chat empty|message menu|rewind confirm|scene|story so far|settings look)$/;
+const inGlass = (list) => list.filter(([n]) => GLASS_SCREENS.test(n)).map(([n, f]) => [`glass ${n}`, then(send("PATCH", "/api/settings", { background: { material: "glass" } }), f)]);
+const SCREENS = process.env.LOOK === "glass" ? { desk: inGlass(LACQUER.desk), phone: inGlass(LACQUER.phone) } : LACQUER;
 const VP = { desk: { viewport: { width: 1440, height: 900 } }, phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } };
 const CONTROLS = `() => {
   const top = [...document.querySelectorAll("dialog[open]")].pop();

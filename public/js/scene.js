@@ -24,7 +24,7 @@
  * start over. Folding adds to the end of the note; what you wrote stays.
  */
 
-import { $, api, attempt, cardById, escapeHtml, gem, state } from "./core.js";
+import { $, api, attempt, cardById, escapeHtml, fitText, gem, state } from "./core.js";
 import { icon } from "./icons.js";
 import { confirmDialog, openOverlay, place } from "./overlay.js";
 
@@ -313,9 +313,8 @@ async function onClick(e) {
 
 // ---------------------------------------------------------------- texts written in place
 
-function autosize(area) {
-  area.style.height = "auto";
-  area.style.height = `${area.scrollHeight + 2}px`;
+function autosize(area, reveal = false) {
+  fitText(area, { reveal });
 }
 
 /** "saving…", "saved" and so on, by the block's name. */
@@ -329,7 +328,7 @@ function onInput(e) {
   if (!box) return;
   if (box.tagName === "TEXTAREA") {
     const before = box.offsetHeight;
-    autosize(box);
+    autosize(box, true);
     if (box.offsetHeight !== before && anchor?.isConnected) place(menu(), anchor);
   }
   const key = box.dataset.text;

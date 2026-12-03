@@ -10,6 +10,7 @@
  */
 
 import { state } from "./core.js";
+import { syncGlass } from "./glasslook.js";
 
 export const FINISHES = {
   roiro: { label: "roiro", hint: "opaque", opacity: 1, blur: 0 },
@@ -60,6 +61,7 @@ export function applyBackground(bg) {
   const img = document.getElementById("bg-img");
   if (!photo) {
     img.removeAttribute("src");
+    syncGlass();
     return;
   }
   root.style.setProperty("--photo-pos", photo.position);
@@ -71,6 +73,7 @@ export function applyBackground(bg) {
     };
     img.src = photo.url;
   }
+  syncGlass();
 }
 
 /** The longest side an uploaded photo keeps: sharp on a big screen, small enough to load fast. */
