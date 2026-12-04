@@ -629,6 +629,10 @@ dialog.mpick[open]{display:flex}
 button.agent-chip{cursor:pointer}button.agent-chip:hover{border-color:rgba(255,255,255,.3)}
 .agent-chip-x{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin-right:-6px;border-radius:8px;color:var(--ink-4);background:none;border:0;cursor:pointer}
 .agent-chip-x:hover{color:var(--ink-1)}
+.agent-thumb{width:22px;height:22px;object-fit:cover;border-radius:5px}
+.agent-pictures{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-top:4px}
+.agent-picture{display:block;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.14)}
+.agent-picture img{display:block;max-width:220px;max-height:180px;object-fit:contain}
 .agent-file-list{padding-left:20px}.agent-file-list li{margin:8px 0}
 .agent-ask{border-left:3px solid var(--violet);padding:4px 0 4px 10px;margin:10px 0}
 .agent-options{display:grid;gap:6px}.agent-option{display:flex;flex-direction:column;text-align:left}

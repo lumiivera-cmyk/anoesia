@@ -437,10 +437,15 @@ async function send(text) {
   }
   const id = agent.sessionId;
   // Show your message right away.
-  const shown = [text, ...files.map((f) => `[Attached file: agent/uploads/${f.name}]`)].filter(Boolean).join("\n");
+  const shown = [text, ...files.map((f) => (f.image ? `[Attached image: pending, ${f.name}]` : `[Attached file: agent/uploads/${f.name}]`))].filter(Boolean).join("\n");
   agent.view.messages.push({ id: "pending", turnId: "pending", role: "user", content: shown, hidden: false });
   $("agent-input").value = "";
-  const sent = await startRun(id, `api/agent/sessions/${id}/send`, { content: text, chatId: state.chatId, files });
+  const sent = await startRun(id, `api/agent/sessions/${id}/send`, {
+    content: text,
+    chatId: state.chatId,
+    files: files.filter((f) => !f.image).map(({ name, content }) => ({ name, content })),
+    images: files.filter((f) => f.image).map(({ name, data }) => ({ name, data })),
+  });
   // Refused before it started (no profile yet, say): your words and files go back in the box.
   if (sent === "refused") {
     if (!$("agent-input").value) $("agent-input").value = text;
@@ -451,7 +456,7 @@ async function send(text) {
 
 // -------------------------------------------------------------- files you send
 
-/** Files picked to go with your next message: { name, content }. */
+/** Files picked to go with your next message: { name, content } for text, { image: true, name, data, url } for a picture. */
 const picked = [];
 
 /** The most text one file can hold (as on the server: a long story export fits). */
@@ -465,8 +470,14 @@ async function pickFiles(list) {
       refused.push(`${file.name}: at most 10 files a message`);
       continue;
     }
-    if (/^(image|audio|video)\//.test(file.type) || /\.(pdf|docx?|xlsx?|pptx?|zip|png|jpe?g|gif|webp)$/i.test(file.name)) {
-      refused.push(`${file.name}: the agent can only read text files for now (.md, .txt, .json and the like)`);
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i.test(file.name)) {
+      const image = await preparePicture(file).catch(() => null);
+      if (image) picked.push(image);
+      else refused.push(`${file.name}: not a picture this browser can open`);
+      continue;
+    }
+    if (/^(audio|video)\//.test(file.type) || /\.(pdf|docx?|xlsx?|pptx?|zip)$/i.test(file.name)) {
+      refused.push(`${file.name}: the agent can read text files and pictures, not this kind`);
       continue;
     }
     if (file.size > MAX_UPLOAD * 2) {
@@ -483,11 +494,38 @@ async function pickFiles(list) {
   $("agent-input").focus();
 }
 
+/** The longest side a picture keeps: plenty for a screenshot's text, small enough to send each turn. */
+const PICTURE_SIDE = 2048;
+
+/** A picked picture, ready to send: as it is when it's a small JPEG, PNG or WebP, otherwise scaled down (PNG keeps sharp text, a photo goes JPEG). */
+async function preparePicture(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, PICTURE_SIDE / Math.max(bitmap.width, bitmap.height));
+  let blob = file;
+  if (scale < 1 || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 4 * 1024 * 1024) {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, file.type === "image/png" ? "image/png" : "image/jpeg", 0.9));
+    if (blob && blob.size > 4 * 1024 * 1024) blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+  }
+  bitmap.close?.();
+  if (!blob) throw new Error("unreadable");
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+  return { image: true, name: file.name, data, url: data };
+}
+
 function renderPicked() {
   const box = $("agent-picked");
   box.hidden = !picked.length;
   box.innerHTML = picked
-    .map((f, i) => `<span class="agent-chip">${icon.clip(14)}<span class="name">${escapeHtml(f.name)}</span><span class="muted">${sizeText(f.content.length)}</span><button type="button" class="agent-chip-x" data-unpick="${i}" aria-label="Remove ${escapeHtml(f.name)}">${icon.close(14)}</button></span>`)
+    .map((f, i) => `<span class="agent-chip">${f.image ? `<img class="agent-thumb" src="${f.url}" alt="" />` : icon.clip(14)}<span class="name">${escapeHtml(f.name)}</span>${f.image ? "" : `<span class="muted">${sizeText(f.content.length)}</span>`}<button type="button" class="agent-chip-x" data-unpick="${i}" aria-label="Remove ${escapeHtml(f.name)}">${icon.close(14)}</button></span>`)
     .join("");
 }
 
@@ -499,17 +537,34 @@ function sizeText(chars) {
 
 const ATTACHED = /^\[Attached file: agent\/(.+?)(?:, ([\d,]+ lines?)\. Read it with read\.)?\]$/;
 
-/** Your message: its words, then a chip for each file sent with it. */
+const PICTURE = /^\[Attached image: ([\w-]+\.(?:jpg|png|webp)|pending), (.*)\]$/;
+
+/** Your message: its words, then a chip for each file sent with it, and each picture. */
 function userHtml(m) {
   const lines = m.content.split("\n");
   const chips = [];
-  while (lines.length && ATTACHED.test(lines.at(-1))) chips.unshift(lines.pop().match(ATTACHED));
+  const pictures = [];
+  while (lines.length && (ATTACHED.test(lines.at(-1)) || PICTURE.test(lines.at(-1)))) {
+    const line = lines.pop();
+    if (PICTURE.test(line)) pictures.unshift(line.match(PICTURE));
+    else chips.unshift(line.match(ATTACHED));
+  }
   const words = lines.join("\n").trim();
   // Always there (hidden with no words), so "Edit and send again" has a box to edit in.
   return `<div class="agent-msg user" data-text-of="${m.id}" ${words ? "" : "hidden"}>${formatText(words)}</div>${
     chips.length
       ? `<div class="agent-chips">${chips
           .map(([, path, size]) => `<button type="button" class="agent-chip" data-file="${escapeHtml(path)}" title="Open agent/${escapeHtml(path)}">${icon.clip(14)}<span class="name">${escapeHtml(path.replace(/^uploads\//, ""))}</span>${size ? `<span class="muted">${escapeHtml(size)}</span>` : ""}</button>`)
+          .join("")}</div>`
+      : ""
+  }${
+    pictures.length
+      ? `<div class="agent-pictures">${pictures
+          .map(([, stored, name]) =>
+            stored === "pending"
+              ? `<span class="agent-chip">${icon.picture(14)}<span class="name">${escapeHtml(name)}</span></span>`
+              : `<a class="agent-picture" href="media/agent/${escapeHtml(stored)}" target="_blank" rel="noopener" title="${escapeHtml(name)}"><img src="media/agent/${escapeHtml(stored)}" alt="${escapeHtml(name)}" loading="lazy" /></a>`,
+          )
           .join("")}</div>`
       : ""
   }`;
@@ -836,6 +891,13 @@ export function wireAgent() {
   });
   form.addEventListener("dragleave", (e) => {
     if (!form.contains(e.relatedTarget)) form.classList.remove("dropping");
+  });
+  // A screenshot pasted into the box goes with the message too.
+  $("agent-input").addEventListener("paste", (e) => {
+    const list = [...(e.clipboardData?.files ?? [])];
+    if (!list.length) return;
+    e.preventDefault();
+    pickFiles(list);
   });
   form.addEventListener("drop", (e) => {
     form.classList.remove("dropping");

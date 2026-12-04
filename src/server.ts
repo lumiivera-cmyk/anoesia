@@ -8,14 +8,14 @@ import { join, normalize } from "node:path";
 import { parseCards } from "./cards.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { openDatabase } from "./db.ts";
-import { NotFoundError, ValidationError } from "./errors.ts";
+import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { addressOf, cookieFor, isPublicPath, Login, overHttps, tokenOf } from "./login.ts";
 import { ApiError, CancelledError, createChatCompletion, listModels, streamChatCompletion, type ApiOptions, type LiveReply } from "./nanogpt.ts";
 import { KNOWN_MACROS } from "./macros.ts";
 import { assemblePrompt, cleanReply } from "./prompt.ts";
 import { NUDGES } from "./nudges.ts";
 import { FOLD_BATCH, foldMessages, foldStatus, nextFold } from "./summary.ts";
-import { branch, editText, prepareTurn, rewind, rewindCount, setAsideLastAnswer, switchVersion } from "./agent.ts";
+import { type AgentImages, branch, editText, prepareTurn, rewind, rewindCount, setAsideLastAnswer, switchVersion } from "./agent.ts";
 import { AgentStore } from "./agentstore.ts";
 import { compactDiff, diff } from "./diff.ts";
 import { ConflictError, Workspace } from "./workspace.ts";
@@ -47,6 +47,26 @@ export function createApp(config: Config): App {
   const login = new Login(config.dataDir);
   const photoDir = join(config.dataDir, "photos");
   mkdirSync(photoDir, { recursive: true });
+  // Pictures you send the agent: kept as agent-images/<id>.<ext>, shown to its model as data: URLs.
+  const agentImageDir = join(config.dataDir, "agent-images");
+  mkdirSync(agentImageDir, { recursive: true });
+  const agentImages: AgentImages = {
+    save(bytes) {
+      const ext = imageType(bytes);
+      if (!ext) return null;
+      const stored = `${newId()}.${ext}`;
+      writeFileSync(join(agentImageDir, stored), bytes);
+      return stored;
+    },
+    load(stored) {
+      if (!/^[\w-]+\.(jpg|png|webp)$/.test(stored)) return null;
+      try {
+        return `data:${PHOTO_TYPES[stored.split(".")[1]!]};base64,${readFileSync(join(agentImageDir, stored)).toString("base64")}`;
+      } catch {
+        return null;
+      }
+    },
+  };
   const api: ApiOptions = { apiKey: config.apiKey, baseUrl: config.apiBaseUrl, timeoutMs: config.requestTimeoutMs, vertex: config.vertex };
   // Keys saved in Settings override .env's, and every request reports how the provider answered.
   const providers = new Providers(config, api);
@@ -120,11 +140,11 @@ export function createApp(config: Config): App {
    * "reply"), each message once it's saved ("saved", with the session), and
    * "done" at the end. Stop keeps what was done so far.
    */
-  function startTurn(sessionId: string, input: { text: string; chatId: string | null; again?: boolean; setup?: () => void; files?: { name: string; content: string }[] }): Live {
+  function startTurn(sessionId: string, input: { text: string; chatId: string | null; again?: boolean; setup?: () => void; files?: { name: string; content: string }[]; images?: { name: string; data: string }[] }): Live {
     agent.session(sessionId);
     if (agentRunning.has(sessionId)) throw new ValidationError("The agent is still working on your last message.");
     const live: Live = { controller: new AbortController(), reply: { reasoning: "", content: "" }, watchers: new Set(), finished: Promise.resolve({}) };
-    const turn = prepareTurn({ store, agent, ws, api }, { sessionId, ...input, signal: live.controller.signal });
+    const turn = prepareTurn({ store, agent, ws, api, images: agentImages }, { sessionId, ...input, signal: live.controller.signal });
     agentRunning.set(sessionId, live);
     live.finished = (async () => {
       let outcome: { error?: string } = {};
@@ -650,7 +670,7 @@ export function createApp(config: Config): App {
     if ((p = m("/api/agent/sessions/:id/send")) && method === "POST") {
       const id = p[0]!;
       const b = await body();
-      const live = startTurn(id, { text: typeof b.content === "string" ? b.content : "", chatId: typeof b.chatId === "string" ? b.chatId : null, files: Array.isArray(b.files) ? b.files : [] });
+      const live = startTurn(id, { text: typeof b.content === "string" ? b.content : "", chatId: typeof b.chatId === "string" ? b.chatId : null, files: Array.isArray(b.files) ? b.files : [], images: Array.isArray(b.images) ? b.images : [] });
       return turnAnswer(id, live, url);
     }
     // Reroll: the last answer's changes are taken back and set aside, and it's written again.
@@ -803,6 +823,12 @@ export function createApp(config: Config): App {
       const gate = await loginGate(request, url);
       if (gate) return gate;
       if (url.pathname.startsWith("/api/")) return await route(request, url);
+      const sent = /^\/media\/agent\/([\w-]+)\.(jpg|png|webp)$/.exec(url.pathname);
+      if (sent) {
+        const file = Bun.file(join(agentImageDir, `${sent[1]}.${sent[2]}`));
+        if (!(await file.exists())) throw new NotFoundError("picture");
+        return new Response(file, { headers: { "Content-Type": PHOTO_TYPES[sent[2]!]!, "Cache-Control": "private, max-age=31536000, immutable" } });
+      }
       const media = /^\/media\/([\w-]+)\.(jpg|png|webp)$/.exec(url.pathname);
       if (media) {
         const file = Bun.file(join(photoDir, `${media[1]}.${media[2]}`));

@@ -347,6 +347,34 @@ describe("agent turns through the server", () => {
     expect(again.data.messages.at(-2).content).toBe("And this.\n[Attached file: agent/uploads/notes (2).md, 1 line. Read it with read.]");
   });
 
+  test("a picture sent with a message is kept, served, and shown to the model with your words", async () => {
+    const { profile, session } = await setUp();
+    await call("PATCH", "/api/settings", { agentProfileId: profile.id });
+    // A 1×1 PNG.
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const notPicture = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", images: [{ name: "x.png", data: btoa("hello") }] });
+    expect(notPicture.status).toBe(400);
+    expect(notPicture.data.error).toContain("isn't a JPEG, PNG or WebP");
+
+    script.push({ content: "A tiny dot." }, { content: "Still a dot." });
+    const r = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "What's this?", images: [{ name: "dot.png", data: `data:image/png;base64,${png}` }] });
+    expect(r.status).toBe(200);
+    const mine = r.data.messages[0].content as string;
+    const stored = /^What's this\?\n\[Attached image: ([\w-]+\.png), dot\.png\]$/.exec(mine)?.[1];
+    expect(stored).toBeTruthy();
+    const sent = received.at(-1)!.messages.at(-1) as { role: string; content: any[] };
+    expect(sent.role).toBe("user");
+    expect(sent.content[0]).toEqual({ type: "text", text: mine });
+    expect(sent.content[1]).toEqual({ type: "image_url", image_url: { url: `data:image/png;base64,${png}` } });
+
+    // Served for the panel, and still shown to the model on the next turn.
+    const media = await app.fetch(new Request(`http://127.0.0.1/media/agent/${stored}`));
+    expect(media.status).toBe(200);
+    expect(media.headers.get("Content-Type")).toBe("image/png");
+    await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "And now?" });
+    expect(JSON.stringify(received.at(-1)!.messages)).toContain(png);
+  });
+
   test("ask_user ends the turn, and a revert conflict is a 409", async () => {
     const { profile, session } = await setUp();
     await call("PATCH", "/api/settings", { agentProfileId: profile.id });
