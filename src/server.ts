@@ -120,7 +120,7 @@ export function createApp(config: Config): App {
    * "reply"), each message once it's saved ("saved", with the session), and
    * "done" at the end. Stop keeps what was done so far.
    */
-  function startTurn(sessionId: string, input: { text: string; chatId: string | null; again?: boolean; setup?: () => void }): Live {
+  function startTurn(sessionId: string, input: { text: string; chatId: string | null; again?: boolean; setup?: () => void; files?: { name: string; content: string }[] }): Live {
     agent.session(sessionId);
     if (agentRunning.has(sessionId)) throw new ValidationError("The agent is still working on your last message.");
     const live: Live = { controller: new AbortController(), reply: { reasoning: "", content: "" }, watchers: new Set(), finished: Promise.resolve({}) };
@@ -650,7 +650,7 @@ export function createApp(config: Config): App {
     if ((p = m("/api/agent/sessions/:id/send")) && method === "POST") {
       const id = p[0]!;
       const b = await body();
-      const live = startTurn(id, { text: typeof b.content === "string" ? b.content : "", chatId: typeof b.chatId === "string" ? b.chatId : null });
+      const live = startTurn(id, { text: typeof b.content === "string" ? b.content : "", chatId: typeof b.chatId === "string" ? b.chatId : null, files: Array.isArray(b.files) ? b.files : [] });
       return turnAnswer(id, live, url);
     }
     // Reroll: the last answer's changes are taken back and set aside, and it's written again.

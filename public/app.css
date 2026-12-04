@@ -618,6 +618,17 @@ dialog.mpick[open]{display:flex}
 .agent-composer{border-top:1px solid rgba(255,255,255,.12);padding-top:10px;display:grid;gap:8px}
 .agent-composer textarea,#agent-file-text{width:100%;box-sizing:border-box;min-height:90px;padding:10px;border-radius:10px;background:var(--sunk-bg);color:var(--ink-1);border:1px solid rgba(255,255,255,.14);font:inherit}
 .agent-composer .row{display:flex;justify-content:flex-end;gap:8px}
+.agent-composer .row .spacer{flex:1}
+.agent-composer.dropping{outline:2px dashed var(--violet);outline-offset:4px;border-radius:12px}
+.agent-attach{position:relative;display:inline-flex;align-items:center;gap:6px}
+.agent-attach:focus-within{outline:2px solid var(--violet);outline-offset:2px}
+.agent-picked,.agent-chips{display:flex;flex-wrap:wrap;gap:6px}
+.agent-chips{justify-content:flex-end;margin-top:4px}
+.agent-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:32px;padding:0 10px;border-radius:10px;background:var(--sunk-bg);border:1px solid rgba(255,255,255,.14);color:var(--ink-1);font:inherit;font-size:var(--fs-sm)}
+.agent-chip .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
+button.agent-chip{cursor:pointer}button.agent-chip:hover{border-color:rgba(255,255,255,.3)}
+.agent-chip-x{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin-right:-6px;border-radius:8px;color:var(--ink-4);background:none;border:0;cursor:pointer}
+.agent-chip-x:hover{color:var(--ink-1)}
 .agent-file-list{padding-left:20px}.agent-file-list li{margin:8px 0}
 .agent-ask{border-left:3px solid var(--violet);padding:4px 0 4px 10px;margin:10px 0}
 .agent-options{display:grid;gap:6px}.agent-option{display:flex;flex-direction:column;text-align:left}

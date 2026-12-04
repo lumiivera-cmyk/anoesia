@@ -296,7 +296,7 @@ function renderChat() {
     const shown = ex.runs.find((r) => !r.hidden);
     const answering = isLast && agent.busy;
     if (ex.user) {
-      html.push(`<div class="agent-ex-user" data-msg="${ex.user.id}"><div class="agent-msg user" data-text-of="${ex.user.id}">${formatText(ex.user.content)}</div>${
+      html.push(`<div class="agent-ex-user" data-msg="${ex.user.id}">${userHtml(ex.user)}${
         ex.user.id === "pending" || answering ? "" : actsHtml([["copy", ex.user.id, "Copy"], ["edit", ex.user.id, "Edit and send again"]], isLast && !shown, ex.user.id)
       }</div>`);
     }
@@ -424,10 +424,12 @@ function renderFiles() {
 
 async function send(text) {
   text = text.trim();
-  if (!text || agent.busy) return;
+  const files = picked.splice(0);
+  if ((!text && !files.length) || agent.busy) return (picked.push(...files), undefined);
+  renderPicked();
   if (!agent.sessionId) {
     const s = await attempt(() => api("POST", "/api/agent/sessions", { chatId: state.chatId, scope: agent.mode }));
-    if (!s) return;
+    if (!s) return (picked.push(...files), renderPicked());
     agent.sessionId = s.id;
     lastSessions[owner()] = s.id;
     remember("anoesia.agentSessions", lastSessions);
@@ -435,11 +437,82 @@ async function send(text) {
   }
   const id = agent.sessionId;
   // Show your message right away.
-  agent.view.messages.push({ id: "pending", turnId: "pending", role: "user", content: text, hidden: false });
+  const shown = [text, ...files.map((f) => `[Attached file: agent/uploads/${f.name}]`)].filter(Boolean).join("\n");
+  agent.view.messages.push({ id: "pending", turnId: "pending", role: "user", content: shown, hidden: false });
   $("agent-input").value = "";
-  const sent = await startRun(id, `api/agent/sessions/${id}/send`, { content: text, chatId: state.chatId });
-  // Refused before it started (no profile yet, say): your words go back in the box.
-  if (sent === "refused" && !$("agent-input").value) $("agent-input").value = text;
+  const sent = await startRun(id, `api/agent/sessions/${id}/send`, { content: text, chatId: state.chatId, files });
+  // Refused before it started (no profile yet, say): your words and files go back in the box.
+  if (sent === "refused") {
+    if (!$("agent-input").value) $("agent-input").value = text;
+    if (!picked.length) picked.push(...files);
+    renderPicked();
+  }
+}
+
+// -------------------------------------------------------------- files you send
+
+/** Files picked to go with your next message: { name, content }. */
+const picked = [];
+
+/** The most text one file can hold (as on the server: a long story export fits). */
+const MAX_UPLOAD = 20_000_000;
+
+/** Read picked files as text and hold them for the next message. Anything that isn't text is refused, with why. */
+async function pickFiles(list) {
+  const refused = [];
+  for (const file of list) {
+    if (picked.length >= 10) {
+      refused.push(`${file.name}: at most 10 files a message`);
+      continue;
+    }
+    if (/^(image|audio|video)\//.test(file.type) || /\.(pdf|docx?|xlsx?|pptx?|zip|png|jpe?g|gif|webp)$/i.test(file.name)) {
+      refused.push(`${file.name}: the agent can only read text files for now (.md, .txt, .json and the like)`);
+      continue;
+    }
+    if (file.size > MAX_UPLOAD * 2) {
+      refused.push(`${file.name}: too big`);
+      continue;
+    }
+    const content = await file.text().catch(() => null);
+    if (content === null || content.includes("\u0000")) refused.push(`${file.name}: not a text file`);
+    else if (content.length > MAX_UPLOAD) refused.push(`${file.name}: too big`);
+    else picked.push({ name: file.name, content });
+  }
+  showError(refused.length ? `Not added: ${refused.join("; ")}.` : null);
+  renderPicked();
+  $("agent-input").focus();
+}
+
+function renderPicked() {
+  const box = $("agent-picked");
+  box.hidden = !picked.length;
+  box.innerHTML = picked
+    .map((f, i) => `<span class="agent-chip">${icon.clip(14)}<span class="name">${escapeHtml(f.name)}</span><span class="muted">${sizeText(f.content.length)}</span><button type="button" class="agent-chip-x" data-unpick="${i}" aria-label="Remove ${escapeHtml(f.name)}">${icon.close(14)}</button></span>`)
+    .join("");
+}
+
+function sizeText(chars) {
+  if (chars < 1000) return `${chars} chars`;
+  if (chars < 1_000_000) return `${Math.round(chars / 1000)}k chars`;
+  return `${(chars / 1_000_000).toFixed(1)}M chars`;
+}
+
+const ATTACHED = /^\[Attached file: agent\/(.+?)(?:, ([\d,]+ lines?)\. Read it with read\.)?\]$/;
+
+/** Your message: its words, then a chip for each file sent with it. */
+function userHtml(m) {
+  const lines = m.content.split("\n");
+  const chips = [];
+  while (lines.length && ATTACHED.test(lines.at(-1))) chips.unshift(lines.pop().match(ATTACHED));
+  const words = lines.join("\n").trim();
+  // Always there (hidden with no words), so "Edit and send again" has a box to edit in.
+  return `<div class="agent-msg user" data-text-of="${m.id}" ${words ? "" : "hidden"}>${formatText(words)}</div>${
+    chips.length
+      ? `<div class="agent-chips">${chips
+          .map(([, path, size]) => `<button type="button" class="agent-chip" data-file="${escapeHtml(path)}" title="Open agent/${escapeHtml(path)}">${icon.clip(14)}<span class="name">${escapeHtml(path.replace(/^uploads\//, ""))}</span>${size ? `<span class="muted">${escapeHtml(size)}</span>` : ""}</button>`)
+          .join("")}</div>`
+      : ""
+  }`;
 }
 
 /**
@@ -663,6 +736,7 @@ function startEdit(m) {
   const box = $("agent-log").querySelector(`[data-text-of="${m.id}"]`);
   if (!box) return;
   const yours = m.role === "user";
+  box.hidden = false;
   box.classList.add("editing");
   box.innerHTML = `<form class="agent-edit-form"><label class="sr" for="agent-edit-${m.id}">${yours ? "Edit your message" : "Edit the agent's reply"}</label>
     <textarea id="agent-edit-${m.id}">${escapeHtml(m.content)}</textarea>
@@ -742,6 +816,33 @@ export function wireAgent() {
     }
   });
   $("agent-stop").addEventListener("click", stop);
+  // Files to send with your message: the clip button, or dropped on the box.
+  $("agent-attach-icon").innerHTML = icon.clip();
+  $("agent-attach-file").addEventListener("change", async (e) => {
+    await pickFiles([...e.target.files]);
+    e.target.value = "";
+  });
+  $("agent-picked").addEventListener("click", (e) => {
+    const x = e.target.closest("[data-unpick]");
+    if (!x) return;
+    picked.splice(Number(x.dataset.unpick), 1);
+    renderPicked();
+  });
+  const form = $("agent-form");
+  form.addEventListener("dragover", (e) => {
+    if (![...(e.dataTransfer?.types ?? [])].includes("Files")) return;
+    e.preventDefault();
+    form.classList.add("dropping");
+  });
+  form.addEventListener("dragleave", (e) => {
+    if (!form.contains(e.relatedTarget)) form.classList.remove("dropping");
+  });
+  form.addEventListener("drop", (e) => {
+    form.classList.remove("dropping");
+    if (!e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    pickFiles([...e.dataTransfer.files]);
+  });
   // Opening or closing the live thinking yourself keeps it as you left it.
   $("agent-log").addEventListener("click", (e) => {
     // On a touch screen, a tap on a message shows its actions.
@@ -771,6 +872,14 @@ export function wireAgent() {
     if (t.dataset.revert) return revert(`/api/agent/edits/${t.dataset.revert}/revert`, "Revert anyway?");
     if (t.dataset.revertTurn) return revert(`/api/agent/turns/${t.dataset.revertTurn}/revert`, "Revert the whole turn anyway?");
     if (t.dataset.file !== undefined) {
+      // A file chip on a message of yours: open it in Files.
+      if (t.closest("#agent-log")) {
+        await refreshList();
+        if (!agent.files.some((f) => f.path === t.dataset.file)) return showError("That file isn't in the agent's files any more.");
+        agent.tab = "files";
+        agent.filePath = t.dataset.file;
+        return renderAll();
+      }
       agent.filePath = t.dataset.file;
       return renderFiles();
     }

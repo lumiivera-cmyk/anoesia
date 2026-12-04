@@ -9,7 +9,7 @@
  */
 
 import { TOOL_SPECS, runTool } from "./agenttools.ts";
-import type { AgentStore } from "./agentstore.ts";
+import { MAX_UPLOAD, type AgentStore } from "./agentstore.ts";
 import { ValidationError, newId } from "./errors.ts";
 import { ApiError, CancelledError, streamChatCompletion, type ApiOptions, type LiveReply } from "./nanogpt.ts";
 import type { Store } from "./store.ts";
@@ -64,7 +64,7 @@ export function systemPrompt(store: Store, agent: AgentStore, ws: Workspace, cha
 - chats/<chat>/blocks/<block>: the blocks on a chat's prompts page, in order. Two are the chat's notes, sent to the roleplay model when they have text: "Right now" (where the story stands) and "Who knows what" (one line per secret). Story state goes there, never in a card: cards describe who someone is.
 - chats/<chat>/layout: every block in the order sent, one "Name | on | system" line each ("| depth N" places it inside the chat history, N messages from the end), and "(chat history)" where the history goes. Edit it to switch blocks on or off, move them, or change their role or depth: list every block once. Add or delete blocks under blocks/.
 - chats/<chat>/cast: who's onstage, one "Name: onstage" or "Name: offstage" line per cast member. Offstage, only the card's Description is sent and {{cast}} leaves them out. Edit a line to move someone on or off stage.
-- agent/index.md (your notes, below), agent/personality.md, agent/notes/, agent/chats/<chat>/ (a folder for each chat)`,
+- agent/index.md (your notes, below), agent/personality.md, agent/notes/, agent/chats/<chat>/ (a folder for each chat), agent/uploads/ (files the person sent you: a message names each as "[Attached file: ...]"; read long ones a range of lines at a time, or grep them)`,
     index ? `## Your notes (agent/index.md)\n\n${index}` : "",
     notebook ? `## This chat's notebook (agent/chats/${open?.name}/notebook.md)\n\n${notebook}` : "",
     `## What's here now
@@ -94,6 +94,17 @@ export function toApiMessages(messages: AgentMessage[], currentTurnId: string): 
   return out;
 }
 
+/** The most files one message can carry. */
+export const MAX_FILES = 10;
+
+/**
+ * The line a sent file adds to your message: what the agent reads (with the
+ * path to read it at), and what the panel draws as a file chip (see agent.js).
+ */
+export function attachedLine(saved: { path: string; lines: number }): string {
+  return `[Attached file: agent/${saved.path}, ${saved.lines.toLocaleString("en-US")} line${saved.lines === 1 ? "" : "s"}. Read it with read.]`;
+}
+
 export interface TurnInput {
   sessionId: string;
   /** Your message. Left out with `again`. */
@@ -102,6 +113,8 @@ export interface TurnInput {
   signal?: AbortSignal;
   /** Answer your last message again (a reroll, or your message edited): no new message is saved. */
   again?: boolean;
+  /** Files sent with the message: each is kept under agent/uploads/ and named at the end of it, for the agent to read. */
+  files?: { name: string; content: string }[];
   /** Runs once the turn is known to be able to start, before it does (taking back the old answer). */
   setup?: () => void;
 }
@@ -132,8 +145,15 @@ export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspa
   if (!settings.agentProfileId) throw new ValidationError("Pick a profile for the agent first (Settings → Connections).");
   const profile = store.profile(settings.agentProfileId);
   if (!profile.model) throw new ValidationError(`The profile "${profile.name}" has no model yet.`);
-  const text = input.text.trim();
-  if (!text && !input.again) throw new ValidationError("Write something to the agent first.");
+  let text = input.text.trim();
+  const files = input.again ? [] : (input.files ?? []);
+  if (!text && !files.length && !input.again) throw new ValidationError("Write something to the agent first.");
+  if (files.length > MAX_FILES) throw new ValidationError(`Send at most ${MAX_FILES} files at a time.`);
+  for (const f of files) {
+    if (typeof f?.name !== "string" || typeof f.content !== "string") throw new ValidationError("A file you send needs a name and text.");
+    if (f.content.length > MAX_UPLOAD) throw new ValidationError(`${f.name} is too big to send (over ${MAX_UPLOAD / 1_000_000} million characters).`);
+    if (f.content.includes("\u0000")) throw new ValidationError(`${f.name} isn't a text file. The agent can read text files (.md, .txt, .json and the like).`);
+  }
 
   const session = agent.updateSession(input.sessionId, { chatId: input.chatId });
   if (session.scope === "chat" && !session.chatId) throw new ValidationError("This session's chat was deleted. Start a session with the main agent instead.");
@@ -144,8 +164,10 @@ export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspa
   if (input.again) {
     if (agent.messages(session.id).filter((m) => !m.hidden).at(-1)?.role !== "user") throw new ValidationError("There's no message of yours at the end to answer again.");
   } else {
+    const title = text || files.map((f) => f.name).join(", ");
+    if (files.length) text = [text, ...files.map((f) => attachedLine(agent.saveUpload(f.name, f.content)))].filter(Boolean).join("\n");
     added.push(agent.addMessage({ sessionId: session.id, turnId, role: "user", content: text }));
-    if (session.title === "New session") agent.updateSession(session.id, { title: text.replace(/\s+/g, " ").slice(0, 60) });
+    if (session.title === "New session") agent.updateSession(session.id, { title: title.replace(/\s+/g, " ").slice(0, 60) });
   }
 
   const run = async (hooks: TurnHooks = {}): Promise<TurnResult> => {

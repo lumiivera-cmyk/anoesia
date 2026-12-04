@@ -55,5 +55,6 @@ export const icon = {
   lock: (s = 20) => svg(s, '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>', { width: 1.9 }),
   reset: (s = 16) => svg(s, '<path d="M4 12a8 8 0 1 0 2.5-5.8"/><path d="M4 4v4.5h4.5"/>', { width: 2 }),
   tick: (s = 14) => svg(s, '<path d="M5 12.5l4.5 4.5L19 7.5"/>', { width: 3 }),
+  clip: (s = 16) => svg(s, '<path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>', { width: 1.9 }),
   warn: (s = 14) => svg(s, '<path d="M12 3l10 18H2Z"/><path d="M12 10v5M12 18h.01"/>', { width: 2.2 }),
 };

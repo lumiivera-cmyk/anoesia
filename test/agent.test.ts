@@ -321,6 +321,32 @@ describe("agent turns through the server", () => {
     expect(after.data.cards.find((c: any) => c.name === "Ada Vale").fields[0].content).toContain("27");
   });
 
+  test("files sent with a message are kept under agent/uploads/ and named in it; the agent reads them", async () => {
+    const { profile, session } = await setUp();
+    await call("PATCH", "/api/settings", { agentProfileId: profile.id });
+    // Not a text file: refused before anything is kept.
+    const binary = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", files: [{ name: "a.png", content: "x\u0000y" }] });
+    expect(binary.status).toBe(400);
+    expect((await call("GET", "/api/agent/files")).data.some((f: any) => f.path.startsWith("uploads/"))).toBe(false);
+
+    script.push({ content: null, tool_calls: [toolCall("c1", "read", { path: "agent/uploads/export.json", start_line: 1, end_line: 3 })] }, { content: "Read it." });
+    const oneLine = JSON.stringify({ chat: { name: "Night Market", messages: Array.from({ length: 200 }, (_, i) => ({ n: i, text: "words " + i })) } });
+    const r = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", files: [{ name: "export.json", content: oneLine }, { name: "../notes.md", content: "# Hi\r\nthere" }] });
+    expect(r.status).toBe(200);
+    expect(r.data.error).toBeUndefined();
+    const mine = r.data.messages[0].content as string;
+    expect(mine).toMatch(/^\[Attached file: agent\/uploads\/export\.json, [\d,]+ lines\. Read it with read\.\]\n\[Attached file: agent\/uploads\/notes\.md, 2 lines\. Read it with read\.\]$/);
+    expect(r.data.session.title).toBe("export.json, ../notes.md");
+    // One long line of JSON is laid out a key per line, so it can be read in ranges.
+    expect(r.data.messages[2].content).toContain("(lines 1-3 of");
+    expect(String(received[0]!.messages[0]!.content)).toContain("agent/uploads/");
+
+    // The same name again gets a free one.
+    script.push({ content: "Got it." });
+    const again = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "And this.", files: [{ name: "notes.md", content: "two" }] });
+    expect(again.data.messages.at(-2).content).toBe("And this.\n[Attached file: agent/uploads/notes (2).md, 1 line. Read it with read.]");
+  });
+
   test("ask_user ends the turn, and a revert conflict is a 409", async () => {
     const { profile, session } = await setUp();
     await call("PATCH", "/api/settings", { agentProfileId: profile.id });
