@@ -41,6 +41,9 @@ export function cleanFilePath(raw: unknown): string {
   return parts.join("/");
 }
 
+/** The most text one file you send the agent can hold (a long story export fits). */
+export const MAX_UPLOAD = 20_000_000;
+
 export interface AgentFile {
   path: string;
   content: string;
@@ -77,6 +80,33 @@ export class AgentStore {
       .query("INSERT INTO agent_files (path, content, updated_at) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at")
       .run(path, content, now());
     return this.file(path)!;
+  }
+
+  /**
+   * Keep a file you sent the agent as uploads/<name>, under a free name
+   * ("notes (2).md" when "notes.md" is taken). JSON that came on one long
+   * line is laid out a key per line, so the agent can read it a range of
+   * lines at a time. Returns where it went and how many lines it has.
+   */
+  saveUpload(rawName: unknown, rawContent: unknown): { path: string; lines: number } {
+    if (typeof rawName !== "string" || typeof rawContent !== "string") throw new ValidationError("A file you send needs a name and text.");
+    if (rawContent.length > MAX_UPLOAD) throw new ValidationError(`${rawName} is too big to send (over ${MAX_UPLOAD / 1_000_000} million characters).`);
+    if (rawContent.includes("\u0000")) throw new ValidationError(`${rawName} isn't a text file. The agent can read text files (.md, .txt, .json and the like).`);
+    const name = rawName.replace(/\\/g, "/").split("/").pop()!.trim().replace(/^\.+/, "").slice(0, 120) || "file.txt";
+    let content = rawContent.replace(/\r\n?/g, "\n");
+    if (/\.json$/i.test(name) && content.split("\n").length < 3 && content.length > 2_000) {
+      try {
+        content = JSON.stringify(JSON.parse(content), null, 1);
+      } catch {
+        // not JSON after all: keep it as it came
+      }
+    }
+    const dot = name.lastIndexOf(".");
+    const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    let path = `uploads/${name}`;
+    for (let n = 2; this.file(path); n++) path = `uploads/${stem} (${n})${ext}`;
+    this.writeFile(path, content);
+    return { path, lines: content.split("\n").length };
   }
 
   deleteFile(path: string): void {

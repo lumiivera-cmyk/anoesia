@@ -9,7 +9,7 @@
  */
 
 import { TOOL_SPECS, runTool } from "./agenttools.ts";
-import type { AgentStore } from "./agentstore.ts";
+import { MAX_UPLOAD, type AgentStore } from "./agentstore.ts";
 import { ValidationError, newId } from "./errors.ts";
 import { ApiError, CancelledError, streamChatCompletion, type ApiOptions, type LiveReply } from "./nanogpt.ts";
 import type { Store } from "./store.ts";
@@ -64,7 +64,7 @@ export function systemPrompt(store: Store, agent: AgentStore, ws: Workspace, cha
 - chats/<chat>/blocks/<block>: the blocks on a chat's prompts page, in order. Two are the chat's notes, sent to the roleplay model when they have text: "Right now" (where the story stands) and "Who knows what" (one line per secret). Story state goes there, never in a card: cards describe who someone is.
 - chats/<chat>/layout: every block in the order sent, one "Name | on | system" line each ("| depth N" places it inside the chat history, N messages from the end), and "(chat history)" where the history goes. Edit it to switch blocks on or off, move them, or change their role or depth: list every block once. Add or delete blocks under blocks/.
 - chats/<chat>/cast: who's onstage, one "Name: onstage" or "Name: offstage" line per cast member. Offstage, only the card's Description is sent and {{cast}} leaves them out. Edit a line to move someone on or off stage.
-- agent/index.md (your notes, below), agent/personality.md, agent/notes/, agent/chats/<chat>/ (a folder for each chat)`,
+- agent/index.md (your notes, below), agent/personality.md, agent/notes/, agent/chats/<chat>/ (a folder for each chat), agent/uploads/ (files the person sent you: a message names each as "[Attached file: ...]"; read long ones a range of lines at a time, or grep them)`,
     index ? `## Your notes (agent/index.md)\n\n${index}` : "",
     notebook ? `## This chat's notebook (agent/chats/${open?.name}/notebook.md)\n\n${notebook}` : "",
     `## What's here now
@@ -80,11 +80,11 @@ Today: ${new Date().toISOString().slice(0, 10)}`,
 }
 
 /** A stored session as API messages. Tool results from earlier turns are cut short. */
-export function toApiMessages(messages: AgentMessage[], currentTurnId: string): AgentApiMessage[] {
+export function toApiMessages(messages: AgentMessage[], currentTurnId: string, images?: AgentImages): AgentApiMessage[] {
   const out: AgentApiMessage[] = [];
   for (const m of messages) {
     if (m.hidden) continue;
-    if (m.role === "user") out.push({ role: "user", content: m.content });
+    if (m.role === "user") out.push(userMessage(m.content, images));
     else if (m.role === "assistant") out.push(m.toolCalls?.length ? { role: "assistant", content: m.content || null, tool_calls: m.toolCalls } : { role: "assistant", content: m.content });
     else {
       const content = m.turnId !== currentTurnId && m.content.length > OLD_RESULT_CHARS ? m.content.slice(0, OLD_RESULT_CHARS) + "\n…(cut: this was an earlier turn; read it again if you need it)" : m.content;
@@ -92,6 +92,40 @@ export function toApiMessages(messages: AgentMessage[], currentTurnId: string): 
     }
   }
   return out;
+}
+
+/** The biggest picture one message can carry (the panel scales big ones down first). */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/** A picture you sent, in your message: the panel draws it, and the model gets the picture itself with it. */
+export const IMAGE_LINE = /^\[Attached image: ([\w-]+\.(?:jpg|png|webp)), (.*)\]$/;
+
+export function imageLine(stored: string, name: string): string {
+  return `[Attached image: ${stored}, ${name.replace(/[\]\n]/g, " ").trim().slice(0, 120) || "picture"}]`;
+}
+
+/** Your message for the model: with a picture in it, the words and then each picture (a vision message). */
+function userMessage(content: string, images?: AgentImages): AgentApiMessage {
+  const urls = content
+    .split("\n")
+    .map((line) => IMAGE_LINE.exec(line)?.[1])
+    .filter((stored): stored is string => Boolean(stored))
+    .map((stored) => images?.load(stored) ?? null);
+  if (!urls.length) return { role: "user", content };
+  const missing = urls.filter((u) => !u).length;
+  const text = missing ? `${content}\n(${missing === 1 ? "A picture here was" : `${missing} pictures here were`} deleted since.)` : content;
+  return { role: "user", content: [{ type: "text", text }, ...urls.filter((u): u is string => Boolean(u)).map((url) => ({ type: "image_url" as const, image_url: { url } }))] };
+}
+
+/** The most files one message can carry. */
+export const MAX_FILES = 10;
+
+/**
+ * The line a sent file adds to your message: what the agent reads (with the
+ * path to read it at), and what the panel draws as a file chip (see agent.js).
+ */
+export function attachedLine(saved: { path: string; lines: number }): string {
+  return `[Attached file: agent/${saved.path}, ${saved.lines.toLocaleString("en-US")} line${saved.lines === 1 ? "" : "s"}. Read it with read.]`;
 }
 
 export interface TurnInput {
@@ -102,6 +136,10 @@ export interface TurnInput {
   signal?: AbortSignal;
   /** Answer your last message again (a reroll, or your message edited): no new message is saved. */
   again?: boolean;
+  /** Files sent with the message: each is kept under agent/uploads/ and named at the end of it, for the agent to read. */
+  files?: { name: string; content: string }[];
+  /** Pictures sent with the message (base64): kept by `images`, named at the end of it, and shown to the model. */
+  images?: { name: string; data: string }[];
   /** Runs once the turn is known to be able to start, before it does (taking back the old answer). */
   setup?: () => void;
 }
@@ -126,14 +164,37 @@ export interface PreparedTurn {
  * when it can't), then hand back `run`, which does the rest. Split so the
  * server can answer "can't" at once and run the turn in the background.
  */
-export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspace; api: ApiOptions }, input: TurnInput): PreparedTurn {
-  const { store, agent, ws, api } = deps;
+/** Where pictures you send the agent are kept (server.ts: data/agent-images/). */
+export interface AgentImages {
+  /** Keep a picture's bytes; returns its stored name ("<id>.<ext>"), or null if it isn't a JPEG, PNG or WebP. */
+  save(bytes: Uint8Array): string | null;
+  /** A stored picture as a data: URL for the model, or null if it's gone. */
+  load(stored: string): string | null;
+}
+
+export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspace; api: ApiOptions; images?: AgentImages }, input: TurnInput): PreparedTurn {
+  const { store, agent, ws, api, images } = deps;
   const settings = store.settings();
   if (!settings.agentProfileId) throw new ValidationError("Pick a profile for the agent first (Settings → Connections).");
   const profile = store.profile(settings.agentProfileId);
   if (!profile.model) throw new ValidationError(`The profile "${profile.name}" has no model yet.`);
-  const text = input.text.trim();
-  if (!text && !input.again) throw new ValidationError("Write something to the agent first.");
+  let text = input.text.trim();
+  const files = input.again ? [] : (input.files ?? []);
+  const pictures = input.again ? [] : (input.images ?? []);
+  if (!text && !files.length && !pictures.length && !input.again) throw new ValidationError("Write something to the agent first.");
+  if (pictures.length && !images) throw new ValidationError("Pictures can't be sent here.");
+  if (files.length + pictures.length > MAX_FILES) throw new ValidationError(`Send at most ${MAX_FILES} files at a time.`);
+  for (const f of files) {
+    if (typeof f?.name !== "string" || typeof f.content !== "string") throw new ValidationError("A file you send needs a name and text.");
+    if (f.content.length > MAX_UPLOAD) throw new ValidationError(`${f.name} is too big to send (over ${MAX_UPLOAD / 1_000_000} million characters).`);
+    if (f.content.includes("\u0000")) throw new ValidationError(`${f.name} isn't a text file. The agent can read text files (.md, .txt, .json and the like).`);
+  }
+  const decoded = pictures.map((p) => {
+    if (typeof p?.name !== "string" || typeof p.data !== "string") throw new ValidationError("A picture you send needs a name and its data.");
+    const bytes = Buffer.from(p.data.replace(/^data:[^,]*,/, ""), "base64");
+    if (bytes.length > MAX_IMAGE_BYTES) throw new ValidationError(`${p.name} is over ${MAX_IMAGE_BYTES / 1024 / 1024} MB. Try a smaller picture.`);
+    return { name: p.name, bytes: new Uint8Array(bytes) };
+  });
 
   const session = agent.updateSession(input.sessionId, { chatId: input.chatId });
   if (session.scope === "chat" && !session.chatId) throw new ValidationError("This session's chat was deleted. Start a session with the main agent instead.");
@@ -144,8 +205,15 @@ export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspa
   if (input.again) {
     if (agent.messages(session.id).filter((m) => !m.hidden).at(-1)?.role !== "user") throw new ValidationError("There's no message of yours at the end to answer again.");
   } else {
+    const title = text || [...files, ...pictures].map((f) => f.name).join(", ");
+    const pictureLines = decoded.map((p) => {
+      const stored = images!.save(p.bytes);
+      if (!stored) throw new ValidationError(`${p.name} isn't a JPEG, PNG or WebP picture.`);
+      return imageLine(stored, p.name);
+    });
+    if (files.length || pictures.length) text = [text, ...files.map((f) => attachedLine(agent.saveUpload(f.name, f.content))), ...pictureLines].filter(Boolean).join("\n");
     added.push(agent.addMessage({ sessionId: session.id, turnId, role: "user", content: text }));
-    if (session.title === "New session") agent.updateSession(session.id, { title: text.replace(/\s+/g, " ").slice(0, 60) });
+    if (session.title === "New session") agent.updateSession(session.id, { title: title.replace(/\s+/g, " ").slice(0, 60) });
   }
 
   const run = async (hooks: TurnHooks = {}): Promise<TurnResult> => {
@@ -158,7 +226,7 @@ export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspa
       const last = round === MAX_ROUNDS - 1;
       const conversation: AgentApiMessage[] = [
         { role: "system", content: systemPrompt(store, agent, ws, session.chatId, session.scope) },
-        ...toApiMessages(agent.messages(session.id), turnId),
+        ...toApiMessages(agent.messages(session.id), turnId, images),
       ];
       hooks.onUpdate?.({ reasoning: "", content: "" });
       let result;
@@ -227,7 +295,7 @@ export function prepareTurn(deps: { store: Store; agent: AgentStore; ws: Workspa
  * One turn: your message, then the agent's tool calls and reply. Everything
  * is saved as it happens, so a failure or a stop partway keeps what was done.
  */
-export async function runTurn(deps: { store: Store; agent: AgentStore; ws: Workspace; api: ApiOptions }, input: TurnInput, hooks?: TurnHooks): Promise<TurnResult> {
+export async function runTurn(deps: { store: Store; agent: AgentStore; ws: Workspace; api: ApiOptions; images?: AgentImages }, input: TurnInput, hooks?: TurnHooks): Promise<TurnResult> {
   return prepareTurn(deps, input).run(hooks);
 }
 

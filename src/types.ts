@@ -226,6 +226,7 @@ export interface ApiToolCall {
 /** A message in an agent conversation, as sent to the API. */
 export type AgentApiMessage =
   | ChatMessage
+  | { role: "user"; content: ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[] }
   | { role: "assistant"; content: string | null; tool_calls: ApiToolCall[] }
   | { role: "tool"; content: string; tool_call_id: string };
 

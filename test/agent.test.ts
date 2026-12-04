@@ -321,6 +321,60 @@ describe("agent turns through the server", () => {
     expect(after.data.cards.find((c: any) => c.name === "Ada Vale").fields[0].content).toContain("27");
   });
 
+  test("files sent with a message are kept under agent/uploads/ and named in it; the agent reads them", async () => {
+    const { profile, session } = await setUp();
+    await call("PATCH", "/api/settings", { agentProfileId: profile.id });
+    // Not a text file: refused before anything is kept.
+    const binary = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", files: [{ name: "a.png", content: "x\u0000y" }] });
+    expect(binary.status).toBe(400);
+    expect((await call("GET", "/api/agent/files")).data.some((f: any) => f.path.startsWith("uploads/"))).toBe(false);
+
+    script.push({ content: null, tool_calls: [toolCall("c1", "read", { path: "agent/uploads/export.json", start_line: 1, end_line: 3 })] }, { content: "Read it." });
+    const oneLine = JSON.stringify({ chat: { name: "Night Market", messages: Array.from({ length: 200 }, (_, i) => ({ n: i, text: "words " + i })) } });
+    const r = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", files: [{ name: "export.json", content: oneLine }, { name: "../notes.md", content: "# Hi\r\nthere" }] });
+    expect(r.status).toBe(200);
+    expect(r.data.error).toBeUndefined();
+    const mine = r.data.messages[0].content as string;
+    expect(mine).toMatch(/^\[Attached file: agent\/uploads\/export\.json, [\d,]+ lines\. Read it with read\.\]\n\[Attached file: agent\/uploads\/notes\.md, 2 lines\. Read it with read\.\]$/);
+    expect(r.data.session.title).toBe("export.json, ../notes.md");
+    // One long line of JSON is laid out a key per line, so it can be read in ranges.
+    expect(r.data.messages[2].content).toContain("(lines 1-3 of");
+    expect(String(received[0]!.messages[0]!.content)).toContain("agent/uploads/");
+
+    // The same name again gets a free one.
+    script.push({ content: "Got it." });
+    const again = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "And this.", files: [{ name: "notes.md", content: "two" }] });
+    expect(again.data.messages.at(-2).content).toBe("And this.\n[Attached file: agent/uploads/notes (2).md, 1 line. Read it with read.]");
+  });
+
+  test("a picture sent with a message is kept, served, and shown to the model with your words", async () => {
+    const { profile, session } = await setUp();
+    await call("PATCH", "/api/settings", { agentProfileId: profile.id });
+    // A 1×1 PNG.
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const notPicture = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "", images: [{ name: "x.png", data: btoa("hello") }] });
+    expect(notPicture.status).toBe(400);
+    expect(notPicture.data.error).toContain("isn't a JPEG, PNG or WebP");
+
+    script.push({ content: "A tiny dot." }, { content: "Still a dot." });
+    const r = await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "What's this?", images: [{ name: "dot.png", data: `data:image/png;base64,${png}` }] });
+    expect(r.status).toBe(200);
+    const mine = r.data.messages[0].content as string;
+    const stored = /^What's this\?\n\[Attached image: ([\w-]+\.png), dot\.png\]$/.exec(mine)?.[1];
+    expect(stored).toBeTruthy();
+    const sent = received.at(-1)!.messages.at(-1) as { role: string; content: any[] };
+    expect(sent.role).toBe("user");
+    expect(sent.content[0]).toEqual({ type: "text", text: mine });
+    expect(sent.content[1]).toEqual({ type: "image_url", image_url: { url: `data:image/png;base64,${png}` } });
+
+    // Served for the panel, and still shown to the model on the next turn.
+    const media = await app.fetch(new Request(`http://127.0.0.1/media/agent/${stored}`));
+    expect(media.status).toBe(200);
+    expect(media.headers.get("Content-Type")).toBe("image/png");
+    await call("POST", `/api/agent/sessions/${session.id}/send`, { content: "And now?" });
+    expect(JSON.stringify(received.at(-1)!.messages)).toContain(png);
+  });
+
   test("ask_user ends the turn, and a revert conflict is a 409", async () => {
     const { profile, session } = await setUp();
     await call("PATCH", "/api/settings", { agentProfileId: profile.id });

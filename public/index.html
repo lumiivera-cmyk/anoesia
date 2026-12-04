@@ -190,7 +190,8 @@
         <div class="agent-error" id="agent-error" role="alert" hidden></div>
         <form class="agent-composer" id="agent-form">
           <textarea id="agent-input" rows="3" placeholder="Ask the agent…" aria-label="Message to the agent"></textarea>
-          <div class="row end"><button type="button" class="btn raised press" id="agent-stop" hidden>Stop</button><button type="submit" class="btn btn-primary press" id="agent-send">Send</button></div>
+          <div class="agent-picked" id="agent-picked" hidden></div>
+          <div class="row end"><label class="btn ghost press agent-attach" title="Send a file or a picture (.md, .txt, .json, screenshots…)"><span id="agent-attach-icon"></span><span>file</span><input type="file" multiple id="agent-attach-file" class="sr-file" aria-label="Send a file or picture to the agent" /></label><span class="spacer"></span><button type="button" class="btn raised press" id="agent-stop" hidden>Stop</button><button type="submit" class="btn btn-primary press" id="agent-send">Send</button></div>
         </form>
       </section>
       <section class="agent-scroll scroll" id="agent-changes" hidden></section>
