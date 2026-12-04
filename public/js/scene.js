@@ -22,9 +22,14 @@
  * (src/summary.ts). Under it: how far it reaches, how many of the latest
  * messages go word for word, whether it folds on its own, fold now, and
  * start over. Folding adds to the end of the note; what you wrote stays.
+ *
+ * "What comes to mind" lists the chat's bookmarked memories (made from a
+ * message's actions, js/memories.js): who holds each, the moment itself,
+ * and the line about why it mattered, written right here. Each is on (its
+ * line goes into the prompt), on with the moment word for word, or off.
  */
 
-import { $, api, attempt, cardById, escapeHtml, fitText, gem, state } from "./core.js";
+import { $, api, attempt, cardById, escapeHtml, fitText, gem, listNames, state } from "./core.js";
 import { icon } from "./icons.js";
 import { confirmDialog, openOverlay, place } from "./overlay.js";
 
@@ -43,6 +48,8 @@ const PRESETS = [
 
 /** This chat's notes and nudges, as the server last saved them. */
 let blocks = [];
+/** This chat's bookmarked memories (GET /api/chats/:id/memories). */
+let memories = [];
 /** How the story so far stands (GET /api/chats/:id/summary). */
 let summary = null;
 let summaryPoll = 0;
@@ -58,6 +65,7 @@ const inflight = new Map();
 
 const isNudge = (b) => b.kind === "text" && b.nudge;
 const notes = () => blocks.filter((b) => b.kind === "note");
+const memoriesBlock = () => blocks.find((b) => b.kind === "memories");
 const nudges = () => blocks.filter(isNudge);
 const menu = () => $("scene-menu");
 
@@ -96,9 +104,14 @@ export async function openScene(opener) {
 }
 
 async function reload() {
-  const [all, sum] = await Promise.all([attempt(() => api("GET", `/api/chats/${state.chatId}/blocks`)), attempt(() => api("GET", `/api/chats/${state.chatId}/summary`))]);
-  if (!all || !sum) return false;
-  blocks = all.filter((b) => b.kind === "note" || isNudge(b));
+  const [all, sum, mems] = await Promise.all([
+    attempt(() => api("GET", `/api/chats/${state.chatId}/blocks`)),
+    attempt(() => api("GET", `/api/chats/${state.chatId}/summary`)),
+    attempt(() => api("GET", `/api/chats/${state.chatId}/memories`)),
+  ]);
+  if (!all || !sum || !mems) return false;
+  blocks = all.filter((b) => b.kind === "note" || isNudge(b) || b.kind === "memories");
+  memories = mems;
   summary = sum;
   watchFolding();
   return true;
@@ -236,6 +249,9 @@ function render() {
         <textarea class="sunk" id="sc-${n.id}" data-text="${n.id}:content" rows="2" aria-label="${escapeHtml(title)} text" placeholder="what the narrator should keep in mind next · empty isn't sent">${escapeHtml(value(n, "content"))}</textarea>${whereLine(n)}</li>`;
     })
     .join("");
+  const memoryRows = memories.map((m) => memoryHtml(m, value)).join("");
+  const mb = memoriesBlock();
+  const memoriesNote = mb && !mb.enabled ? "switched off on the prompts page" : "sent while on, for whoever's onstage";
   const presetButtons = PRESETS.filter((p) => !nudges().some((n) => n.title === p.title || n.content.includes(p.marker)))
     .map((p) => `<button type="button" class="raised press btn" data-preset="${p.preset}">${icon.plus(16)}${p.label}</button>`)
     .join("");
@@ -248,9 +264,32 @@ function render() {
     <ul class="sc-list" aria-labelledby="sc-cast-h">${castRows || `<li class="meta sc-empty">No cast yet. Add cards in chat settings.</li>`}</ul>
     <h3 class="eyebrow sc-h" id="sc-notes-h">Notes <span class="meta">sent when they have text</span></h3>
     <ul class="sc-list" aria-labelledby="sc-notes-h">${noteRows}</ul>
+    <h3 class="eyebrow sc-h" id="sc-mem-h">What comes to mind <span class="meta">${memoriesNote}</span></h3>
+    <ul class="sc-list" aria-labelledby="sc-mem-h">${memoryRows || `<li class="meta sc-empty">No memories yet. Bookmark one from a message's actions.</li>`}</ul>
     <h3 class="eyebrow sc-h" id="sc-nudges-h">Nudges <span class="meta">sent right after your post, as you</span></h3>
     <ul class="sc-list" aria-labelledby="sc-nudges-h">${nudgeRows || `<li class="meta sc-empty">None in this chat.</li>`}</ul>
     <div class="sc-add"><button type="button" class="raised press btn" data-new-nudge>${icon.plus(16)}your own</button>${presetButtons}</div>`;
+}
+
+/** A bookmarked memory: who holds it, the moment, its line, and how it comes back. */
+function memoryHtml(m, value) {
+  const who = m.holders.map(cardById).filter(Boolean);
+  const at = state.messages.findIndex((x) => x.id === m.messageId);
+  const from = at >= 0 ? `message ${at + 1}` : "a message no longer here";
+  const line = value(m, "why");
+  const name = listNames(who.map((c) => c.name)) || "Nobody in the cast";
+  const away = who.length > 0 && who.every((c) => isOffstage(c.id));
+  const when = `from ${from}${away ? " · offstage, so not sent" : ""}`;
+  return `<li class="sc-note sc-mem${m.recall === "off" ? " is-off" : ""}"><span class="sc-note-head">
+      <span class="sc-mem-who">${who.map((c) => gem(c, 22)).join("")}</span>
+      <span class="sc-text"><span class="sc-n">${escapeHtml(name)}</span><span class="meta">${when}</span></span>${saved(m.id)}
+      <button type="button" class="ghost press ib sc-del" data-mem-remove="${m.id}" aria-label="Remove this memory" title="Remove">${icon.trash(18)}</button>
+      <button type="button" role="switch" class="switch" aria-checked="${m.recall !== "off"}" aria-label="${escapeHtml(name)}'s memory on" data-mem-on="${m.id}"><span class="knob"></span></button></span>
+    <details class="sc-quote"><summary>${icon.right(14)}<span>the moment</span></summary><p>${escapeHtml(m.quote)}</p></details>
+    ${m.intact ? "" : `<p class="sc-sum-warn" role="note">The message doesn't say this word for word any more (edited or another version). The memory keeps the words it had.</p>`}
+    <textarea class="sunk" id="sc-${m.id}" data-text="${m.id}:why" rows="2" aria-label="Why it mattered, in ${escapeHtml(name)}'s voice" placeholder="why it mattered, in their voice · Rook can draft this · with no line, only the moment can go">${escapeHtml(line)}</textarea>
+    <button type="button" class="ghost press btn sc-mem-full" data-mem-full="${m.id}" aria-pressed="${m.recall === "full"}" ${m.recall === "off" ? 'aria-disabled="true"' : ""}>${m.recall === "full" ? icon.tick(14) : ""}with the moment word for word</button>
+  </li>`;
 }
 
 /** Where a nudge goes, when it isn't the usual right after your post, as you (moved on the prompts page). */
@@ -270,6 +309,7 @@ function redraw(selector) {
 
 async function onClick(e) {
   if (await onSummary(e)) return;
+  if (await onMemory(e)) return;
   const sw = e.target.closest("[data-stage]");
   if (sw) {
     const id = sw.dataset.stage;
@@ -311,6 +351,35 @@ async function onClick(e) {
   }
 }
 
+async function onMemory(e) {
+  const on = e.target.closest("[data-mem-on]");
+  const full = e.target.closest("[data-mem-full]");
+  const rm = e.target.closest("[data-mem-remove]");
+  const el = on ?? full ?? rm;
+  if (!el) return false;
+  if (el.getAttribute("aria-disabled") === "true") return true;
+  const id = on?.dataset.memOn ?? full?.dataset.memFull ?? rm.dataset.memRemove;
+  const m = memories.find((x) => x.id === id);
+  if (!m) return true;
+  if (rm) {
+    const area = menu().querySelector(`[data-text="${CSS.escape(id)}:why"]`);
+    if (area?.value.trim() && !(await confirmDialog({ title: "Remove this memory?", body: "The bookmark and its line go. The message stays as it is.", confirm: "remove", opener: rm }))) return true;
+    clearTimeout(timers.get(`${id}:why`));
+    timers.delete(`${id}:why`);
+    await inflight.get(`${id}:why`);
+    if (!(await attempt(() => api("DELETE", `/api/memories/${id}`)))) return true;
+    memories = memories.filter((x) => x.id !== id);
+    redraw();
+    return true;
+  }
+  const recall = on ? (m.recall === "off" ? "on" : "off") : m.recall === "full" ? "on" : "full";
+  const done = await attempt(() => api("PATCH", `/api/memories/${id}`, { recall }));
+  if (!done) return true;
+  memories = memories.map((x) => (x.id === id ? { ...x, recall: done.recall } : x));
+  redraw(on ? `[data-mem-on="${CSS.escape(id)}"]` : `[data-mem-full="${CSS.escape(id)}"]`);
+  return true;
+}
+
 // ---------------------------------------------------------------- texts written in place
 
 function autosize(area, reveal = false) {
@@ -345,6 +414,15 @@ async function save(key, text) {
   const before = inflight.get(key);
   const run = (async () => {
     await before;
+    const memory = memories.find((m) => m.id === id);
+    if (memory) {
+      if (memory[field] === text.trim()) return showSaved(key, "");
+      showSaved(key, "saving…");
+      const done = await attempt(() => api("PATCH", `/api/memories/${id}`, { [field]: text }));
+      if (!done) return showSaved(key, "not saved");
+      memories = memories.map((m) => (m.id === id ? { ...m, [field]: done[field] } : m));
+      return showSaved(key, "saved");
+    }
     const block = blocks.find((b) => b.id === id);
     if (!block) return;
     const value = field === "title" ? text.trim() : text;

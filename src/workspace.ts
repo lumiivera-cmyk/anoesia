@@ -7,6 +7,7 @@
  *   chats/<chat>/messages/<n>         a message (1 is the first), the version shown
  *   chats/<chat>/blocks/<block>       a block on the chat's prompts page (its notes too)
  *   chats/<chat>/cast                 who's onstage and offstage, one "Name: onstage" line each
+ *   chats/<chat>/memories/<n>         a bookmarked memory's line about why it mattered (its passage: <n>/passage, read only)
  *   agent/index.md                    the agent's notes, read at the start of every session
  *   agent/personality.md              how it talks
  *   agent/notes/...                   drafts and anything else it keeps
@@ -22,7 +23,7 @@ import { AgentStore } from "./agentstore.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { heldBack } from "./prompt.ts";
 import type { Store } from "./store.ts";
-import type { AgentEdit, Card, Chat, PromptBlock } from "./types.ts";
+import type { AgentEdit, Card, Chat, Memory, PromptBlock } from "./types.ts";
 
 /** One line of a listing. */
 export interface Entry {
@@ -119,6 +120,25 @@ export class Workspace {
     const message = Number.isInteger(n) && n >= 1 ? messages[n - 1] : messages.find((m) => m.id === which);
     if (!message) throw new ValidationError(`${chat.name} has ${messages.length} messages, numbered 1 to ${messages.length}. There's no message ${which}.`);
     return { chat, message, number: messages.indexOf(message) + 1 };
+  }
+
+  /** A chat's bookmarked memories, by number (1 is the oldest moment) or id, with the message number each is from. */
+  private findMemory(chatName: string, which: string) {
+    const chat = this.findChat(chatName);
+    const memories = this.store.memories(chat.id);
+    const n = Number(which);
+    const memory = Number.isInteger(n) && n >= 1 ? memories[n - 1] : memories.find((m) => m.id === which);
+    if (!memory) throw new ValidationError(`${chat.name} has ${memories.length} bookmarked memor${memories.length === 1 ? "y" : "ies"}${memories.length ? `, numbered 1 to ${memories.length}` : ""}. There's no memory ${which}. Only the person bookmarks moments.`);
+    return { chat, memory, number: memories.indexOf(memory) + 1 };
+  }
+
+  /** "Rumi and Mira · message 312 · on". */
+  private memoryLine(chat: Chat, memory: Memory): string {
+    const cards = new Map(this.store.cards().map((c) => [c.id, c.name]));
+    const at = this.store.messages(chat.id).findIndex((m) => m.seq === memory.seq);
+    const who = memory.holders.map((id) => cards.get(id) ?? id).join(" and ");
+    const recall = memory.recall === "off" ? "off" : memory.recall === "full" ? "on, with the passage" : "on";
+    return `${who} · message ${at + 1} · ${recall}${memory.intact ? "" : " · the message has changed since"}`;
   }
 
   /** A message's reasoning for each of its versions ("" where there was none). */
@@ -291,6 +311,16 @@ export class Workspace {
         }
       }
     }
+    if (root === "chats" && a && b === "memories" && c && rest.length <= 1) {
+      const { chat, memory, number } = this.findMemory(a, c);
+      const base = `chats/${chat.name}/memories/${number}`;
+      if (rest.length === 1) {
+        if (rest[0] !== "passage") throw new ValidationError(`A memory has its line (${base}) and its passage (${base}/passage), nothing else.`);
+        const fixed = "A memory's passage is the message's own words, kept as they were. The person can bookmark the moment again to keep other words.";
+        return { path: `${base}/passage`, key: "", value: memory.quote, readOnly: fixed, fixed };
+      }
+      return { path: base, key: `memory:${memory.id}`, value: memory.why, readOnly: "Only the person bookmarks or removes memories. Write why it mattered here." };
+    }
     if (root === "chats" && a && b === "layout" && !c) {
       const chat = this.findChat(a);
       return {
@@ -316,6 +346,10 @@ export class Workspace {
       if (hit) {
         const block = hit.block;
         const key = block.kind === "main" ? "main" : block.kind === "field" ? `field:${block.fieldId}` : `block:${block.id}`;
+        if (block.kind === "memories") {
+          const fixed = `${hit.name} is written from the chat's bookmarked memories: edit their lines under chats/${chat.name}/memories/. Move it or switch it off in the layout.`;
+          return { path: `chats/${chat.name}/blocks/${hit.name}`, key: "", value: block.content, readOnly: fixed, fixed };
+        }
         return {
           path: `chats/${chat.name}/blocks/${hit.name}`,
           key,
@@ -386,6 +420,7 @@ export class Workspace {
           { path: `chats/${chat.name}/messages/`, note: `${count} messages` },
           { path: `chats/${chat.name}/blocks/`, note: "its prompt, block by block, with its notes (Story so far, Right now, Who knows what)" },
           { path: `chats/${chat.name}/layout`, note: "every block in the order sent: on or off, role, depth. Edit it to switch, move or place them" },
+          { path: `chats/${chat.name}/memories/`, note: `${this.store.memories(chat.id).length} bookmarked memories, sent in What comes to mind while on` },
           { path: `chats/${chat.name}/cast`, note: `onstage: ${names(chat.cast.filter((id) => !chat.offstage.includes(id)))}; offstage: ${names(chat.offstage)}` },
           { path: `agent/chats/${chat.name}/`, note: "your folder for this chat" },
         ];
@@ -412,13 +447,27 @@ export class Workspace {
         if (parts.length === 4 && message.reasoning.trim()) entries.unshift({ path: `${base}/reasoning`, note: "the reasoning behind the version shown (read only)" });
         return entries;
       }
+      if (parts.length === 3 && b === "memories") {
+        return this.store.memories(chat.id).map((memory, i) => ({
+          path: `chats/${chat.name}/memories/${i + 1}`,
+          note: `${this.memoryLine(chat, memory)}: ${memory.why.trim() ? preview(memory.why) : "no line yet"} · passage: ${preview(memory.quote, 50)}`,
+        }));
+      }
+      if (parts.length === 4 && b === "memories") {
+        const { memory, number } = this.findMemory(chat.id, parts[3]!);
+        const base = `chats/${chat.name}/memories/${number}`;
+        return [
+          { path: base, note: `why it mattered, in the holder's voice: ${memory.why.trim() ? preview(memory.why) : "not written yet"}` },
+          { path: `${base}/passage`, note: `the moment word for word (read only): ${preview(memory.quote)}` },
+        ];
+      }
       if (parts.length === 3 && b === "blocks") {
         const cards = new Map(this.store.cards().map((c) => [c.id, c]));
         return this.store.blocks(chat.id).map((block) => {
           if (block.kind === "history") return { path: `chats/${chat.name}/messages/`, note: "the chat history goes here" };
           const name = this.blockNames(chat.id).find((x) => x.block.id === block.id)!.name;
           const where = block.depth === null ? "" : `, depth ${block.depth}`;
-          const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : "this chat's own";
+          const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : block.kind === "memories" ? "written from the chat's memories" : "this chat's own";
           const held = heldBack(block, cards) ? ", not sent: its card is offstage" : "";
           return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${held}` };
         });
@@ -543,6 +592,13 @@ export class Workspace {
       }
     }
     if (kind === "file") return this.agent.file(rest)?.content ?? null;
+    if (kind === "memory") {
+      try {
+        return this.store.memory(id!).why;
+      } catch {
+        return null;
+      }
+    }
     throw new ValidationError(`Unknown change target ${key}.`);
   }
 
@@ -566,6 +622,7 @@ export class Workspace {
     } else if (kind === "cast") this.setCastText(id!, text);
     else if (kind === "layout") this.setLayoutText(id!, text);
     else if (kind === "file") this.agent.writeFile(rest, text);
+    else if (kind === "memory") this.store.updateMemory(id!, { why: text });
     else throw new ValidationError(`Unknown change target ${key}.`);
   }
 

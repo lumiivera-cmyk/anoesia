@@ -26,6 +26,7 @@ import {
   timeLabel,
 } from "./core.js";
 import { icon } from "./icons.js";
+import { openBookmark } from "./memories.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
 import { isOffstage, openScene, stageLine, toggleStage } from "./scene.js";
 import { renderSide } from "./side.js";
@@ -357,6 +358,7 @@ function messageHtml(m, isLastReply) {
   const acts = `<span class="acts">
       <button type="button" class="ghost press ib act" data-act="copy" aria-label="Copy" title="Copy">${icon.copy()}</button>
       <button type="button" class="ghost press ib act" data-act="edit" aria-label="Edit" title="Edit">${icon.edit()}</button>
+      <button type="button" class="ghost press ib act" data-act="bookmark" aria-label="Bookmark a memory" title="Bookmark a memory">${icon.bookmark()}</button>
       <button type="button" class="ghost press ib act" data-act="branch" aria-label="Branch from here" title="Branch from here">${icon.branch()}</button>
       ${isLast ? "" : `<button type="button" class="ghost press ib act" data-act="rewind" aria-label="Rewind to here" title="Rewind to here">${icon.rewind()}</button>`}
       <button type="button" class="ghost press ib act" data-act="delete" aria-label="Delete" title="Delete">${icon.trash()}</button>
@@ -426,6 +428,7 @@ async function act(what, m, article, opener) {
     return refresh();
   }
   if (what === "branch") return branchFrom(m);
+  if (what === "bookmark") return openBookmark(m, opener);
   if (what === "rewind") {
     const after = state.messages.length - 1 - state.messages.indexOf(m);
     if (after < 1) return;
@@ -474,6 +477,7 @@ function openMessageMenu(m, article) {
     ["copy", icon.copy(20), "Copy"],
     ["edit", icon.edit(20), "Edit"],
     ...(isLastReply ? [["regen", icon.regen(20), "Regenerate"]] : []),
+    ["bookmark", icon.bookmark(20), "Bookmark a memory"],
     ["branch", icon.branch(20), "Branch from here"],
     ...(m === state.messages.at(-1) ? [] : [["rewind", icon.rewind(20), "Rewind to here"]]),
     ["delete", icon.trash(20), "Delete"],

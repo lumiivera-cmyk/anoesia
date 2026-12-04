@@ -9,8 +9,9 @@ import type { Database } from "bun:sqlite";
 import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT } from "./prompt.ts";
+import { MAX_QUOTE, MAX_WHY, MEMORIES_TITLE, RECALLS, memoriesText } from "./memories.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash } from "./summary.ts";
-import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Message, Photo, Profile, PromptBlock, ProviderId, ReasoningEffort, Settings } from "./types.ts";
+import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Memory, Message, Photo, Profile, PromptBlock, ProviderId, Recall, ReasoningEffort, Settings } from "./types.ts";
 
 const now = () => new Date().toISOString();
 
@@ -431,7 +432,17 @@ export class Store {
       )
       .all(chatId) as Row[];
     const offstage = new Set(chat.offstage);
-    return rows.map((r) => toBlock(r, settings.mainPrompt, offstage));
+    const blocks = rows.map((r) => toBlock(r, settings.mainPrompt, offstage));
+    const memories = blocks.find((b) => b.kind === "memories");
+    if (memories) memories.content = this.memoriesNow(chat);
+    return blocks;
+  }
+
+  /** The text "What comes to mind" sends now: the memories that are on, held by someone onstage. */
+  private memoriesNow(chat: Chat): string {
+    const names = new Map(chat.cast.map((id) => [id, this.card(id).name]));
+    const onstage = new Set(chat.cast.filter((id) => !chat.offstage.includes(id)));
+    return memoriesText(this.memories(chat.id), names, onstage);
   }
 
   block(id: string): PromptBlock {
@@ -449,6 +460,7 @@ export class Store {
       insert.run(newId(), chat.id, "main", null, null, position++);
       for (const cardId of chat.cast) for (const f of this.card(cardId).fields) insert.run(newId(), chat.id, "field", cardId, f.id, position++);
       for (const title of CHAT_NOTES) this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, 'note', ?, 'system', ?)").run(newId(), chat.id, title, position++);
+      this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, 'memories', ?, 'system', ?)").run(newId(), chat.id, MEMORIES_TITLE, position++);
       this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, role, position) VALUES (?, ?, 'history', 'user', ?)").run(newId(), chat.id, position);
       return;
     }
@@ -466,6 +478,8 @@ export class Store {
     let notesAt = blocks.findIndex((b) => b.kind === "history");
     while (notesAt > 0 && blocks[notesAt - 1]!.kind === "note") notesAt--;
     if (missing.length) blocks.splice(notesAt, 0, ...missing.map((title) => ({ id: newId(), kind: "note", title, card_id: null, field_id: null, new: true })));
+    // "What comes to mind", once (a chat from before memories gets it just before the history, after its notes).
+    if (!blocks.some((b) => b.kind === "memories")) blocks.splice(blocks.findIndex((b) => b.kind === "history"), 0, { id: newId(), kind: "memories", title: MEMORIES_TITLE, card_id: null, field_id: null, new: true });
     // Fields with no block yet.
     for (const cardId of chat.cast) {
       for (const f of this.card(cardId).fields) {
@@ -473,7 +487,7 @@ export class Store {
         const lastOfCard = blocks.map((b) => b.card_id).lastIndexOf(cardId);
         // A card new to the cast goes just before the history, ahead of the chat's notes if they sit there.
         let at = lastOfCard >= 0 ? lastOfCard + 1 : blocks.findIndex((b) => b.kind === "history");
-        if (lastOfCard < 0) while (at > 0 && blocks[at - 1]!.kind === "note") at--;
+        if (lastOfCard < 0) while (at > 0 && (blocks[at - 1]!.kind === "note" || blocks[at - 1]!.kind === "memories")) at--;
         blocks.splice(at, 0, { id: newId(), kind: "field", card_id: cardId, field_id: f.id, new: true });
       }
     }
@@ -481,7 +495,7 @@ export class Store {
     blocks.forEach((b, i) => {
       if (b.new) {
         if (b.kind === "history") this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, role, position) VALUES (?, ?, 'history', 'user', ?)").run(b.id as string, chat.id, i);
-        else if (b.kind === "note") this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, 'note', ?, 'system', ?)").run(b.id as string, chat.id, b.title as string, i);
+        else if (b.kind === "note" || b.kind === "memories") this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, ?, ?, 'system', ?)").run(b.id as string, chat.id, b.kind, b.title as string, i);
         else insert.run(b.id as string, chat.id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, i);
       } else update.run(i, b.id as string);
     });
@@ -522,10 +536,11 @@ export class Store {
           this.db.query("UPDATE card_fields SET content = ? WHERE id = ?").run(raw.content, block.fieldId);
           this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now(), block.cardId);
         } else if (block.kind === "main") this.updateSettings({ mainPrompt: raw.content });
+        else if (block.kind === "memories") throw new ValidationError("What comes to mind is written from the chat's bookmarked memories. Change them in the scene menu.");
         else throw new ValidationError("The chat history's text is the chat itself.");
       }
       if (raw.title !== undefined) {
-        if (block.kind !== "text") throw new ValidationError(block.kind === "note" ? "A chat note keeps its name." : "Only your own blocks can be renamed here.");
+        if (block.kind !== "text") throw new ValidationError(block.kind === "note" ? "A chat note keeps its name." : block.kind === "memories" ? "What comes to mind keeps its name." : "Only your own blocks can be renamed here.");
         if (typeof raw.title !== "string" || !raw.title.trim()) throw new ValidationError("A block needs a title.");
         this.db.query("UPDATE prompt_blocks SET title = ? WHERE id = ?").run(raw.title.trim().slice(0, 200), id);
       }
@@ -557,6 +572,7 @@ export class Store {
   deleteBlock(id: string): void {
     const block = this.block(id);
     if (block.kind === "note") throw new ValidationError("Every chat keeps its notes. Empty this one instead (an empty note sends nothing), or switch it off.");
+    if (block.kind === "memories") throw new ValidationError("Every chat keeps What comes to mind. Switch it off instead; with no memories on, it sends nothing.");
     if (block.kind !== "text") throw new ValidationError("Only your own blocks can be deleted. Switch this one off instead.");
     this.db.query("DELETE FROM prompt_blocks WHERE id = ?").run(id);
   }
@@ -688,6 +704,82 @@ export class Store {
     this.db.query("UPDATE prompt_blocks SET content = '' WHERE chat_id = ? AND kind = 'note' AND title = ?").run(chatId, SUMMARY_NOTE);
   }
 
+  // ------------------------------------------------------------ bookmarked memories
+
+  /** A chat's bookmarked memories, oldest moment first (src/memories.ts). */
+  memories(chatId: string): Memory[] {
+    const bySeq = new Map((this.db.query("SELECT id, seq, swipes FROM messages WHERE chat_id = ?").all(chatId) as Row[]).map((r) => [r.seq as number, r]));
+    const rows = this.db.query("SELECT * FROM memories WHERE chat_id = ? ORDER BY seq, created_at").all(chatId) as Row[];
+    return rows.map((r) => toMemory(r, bySeq.get(r.seq as number)));
+  }
+
+  memory(id: string): Memory {
+    const row = this.db.query("SELECT * FROM memories WHERE id = ?").get(id) as Row | null;
+    if (!row) throw new NotFoundError("memory");
+    const message = this.db.query("SELECT id, seq, swipes FROM messages WHERE chat_id = ? AND seq = ?").get(row.chat_id as string, row.seq as number) as Row | null;
+    return toMemory(row, message ?? undefined);
+  }
+
+  /**
+   * Bookmark a passage of a message: `quote` must be that message's own
+   * words, as shown now. `holders` are cast members; `why` is optional
+   * (the agent can draft it later).
+   */
+  addMemory(chatId: string, raw: Row): Memory {
+    const chat = this.chat(chatId);
+    if (typeof raw.messageId !== "string") throw new ValidationError("Say which message the memory is from.");
+    const m = this.message(raw.messageId);
+    if (m.chatId !== chatId) throw new NotFoundError("message");
+    const quote = typeof raw.quote === "string" ? raw.quote.trim() : "";
+    if (!quote) throw new ValidationError("Pick the part of the message to keep.");
+    if (quote.length > MAX_QUOTE) throw new ValidationError(`That's a long passage. Keep a memory to about ${MAX_QUOTE} characters: the moment, not the scene.`);
+    if (!m.content.includes(quote)) throw new ValidationError("A memory keeps the message's own words. That passage isn't in it word for word.");
+    const holders = this.checkHolders(chat, raw.holders);
+    const why = this.checkWhy(raw.why ?? "");
+    const recall = raw.recall === undefined ? "on" : checkRecall(raw.recall);
+    const id = newId();
+    const at = now();
+    this.db
+      .query("INSERT INTO memories (id, chat_id, seq, version, quote, holders, why, recall, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(id, chatId, m.seq, m.swipeIndex, quote, JSON.stringify(holders), why, recall, at, at);
+    return this.memory(id);
+  }
+
+  /** Change who holds a memory, its line, or how it comes back. The passage stays as it was bookmarked. */
+  updateMemory(id: string, raw: Row): Memory {
+    const memory = this.memory(id);
+    if (raw.quote !== undefined) throw new ValidationError("A memory's passage stays as it was. Bookmark the moment again to keep other words.");
+    const chat = this.chat(memory.chatId);
+    const set: [string, string][] = [];
+    if (raw.holders !== undefined) set.push(["holders", JSON.stringify(this.checkHolders(chat, raw.holders))]);
+    if (raw.why !== undefined) set.push(["why", this.checkWhy(raw.why)]);
+    if (raw.recall !== undefined) set.push(["recall", checkRecall(raw.recall)]);
+    if (set.length) {
+      this.db.query(`UPDATE memories SET ${set.map(([k]) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...set.map(([, v]) => v), now(), id);
+    }
+    return this.memory(id);
+  }
+
+  deleteMemory(id: string): void {
+    this.memory(id);
+    this.db.query("DELETE FROM memories WHERE id = ?").run(id);
+  }
+
+  private checkHolders(chat: Chat, raw: unknown): string[] {
+    if (!Array.isArray(raw) || raw.some((c) => typeof c !== "string")) throw new ValidationError("Say who holds the memory: cast members' card ids.");
+    const ids = [...new Set(raw as string[])];
+    if (!ids.length) throw new ValidationError("Someone has to hold the memory. Pick at least one of the cast.");
+    if (ids.some((id) => !chat.cast.includes(id))) throw new ValidationError("Only the chat's cast can hold its memories.");
+    return ids;
+  }
+
+  private checkWhy(raw: unknown): string {
+    if (typeof raw !== "string") throw new ValidationError("Why it mattered must be text.");
+    const why = raw.trim();
+    if (why.length > MAX_WHY) throw new ValidationError(`Keep why it mattered to a line or two (${MAX_WHY} characters at most).`);
+    return why;
+  }
+
   // ------------------------------------------------------------ the story so far
 
   /** The chat's "Story so far" note. */
@@ -770,6 +862,11 @@ export class Store {
         const story = r.seq === seq ? null : ((r.story as string | null) ?? null);
         insertMessage.run(newId(), id, r.seq as number, r.role as string, r.author as string, r.swipes as string, r.reasonings as string, r.swipe_index as number, r.profile_id as string, r.model as string, r.created_at as string, (r.edited_at as string | null) ?? null, story);
       }
+      // Memories of the messages it keeps go with it.
+      const insertMemory = this.db.query("INSERT INTO memories (id, chat_id, seq, version, quote, holders, why, recall, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const r of this.db.query("SELECT * FROM memories WHERE chat_id = ? AND seq <= ?").all(chatId, seq) as Row[]) {
+        insertMemory.run(newId(), id, r.seq as number, r.version as number, r.quote as string, r.holders as string, r.why as string, r.recall as string, r.created_at as string, r.updated_at as string);
+      }
       // Copied as they are now; then, if they were saved at that message, as they stood there.
       const story = this.storyAt(messageId);
       if (story) this.restoreStory(id, story);
@@ -798,6 +895,8 @@ export class Store {
       const cut = this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq > ? ORDER BY seq").all(chatId, seq) as Row[];
       if (cut.length) this.db.query("INSERT INTO rewound (id, chat_id, after_seq, messages, created_at) VALUES (?, ?, ?, ?, ?)").run(newId(), chatId, seq, JSON.stringify(cut), now());
       removed = this.db.query("DELETE FROM messages WHERE chat_id = ? AND seq > ?").run(chatId, seq).changes;
+      // Memories of what's gone go too.
+      this.db.query("DELETE FROM memories WHERE chat_id = ? AND seq > ?").run(chatId, seq);
       if (story && removed) this.restoreStory(chatId, story);
       this.dropSummaryPast(chatId, seq);
       // It's the latest again: its story is the chat's own notes from here on.
@@ -811,6 +910,7 @@ export class Store {
     const m = this.message(id);
     this.db.transaction(() => {
       this.db.query("DELETE FROM messages WHERE id = ?").run(id);
+      this.db.query("DELETE FROM memories WHERE chat_id = ? AND seq = ?").run(m.chatId, m.seq);
       // A summary reaching past the last message would cover the next one written: it reaches to the last one left (and is marked to check).
       const last = (this.db.query("SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE chat_id = ?").get(m.chatId) as { n: number }).n;
       this.db.query("UPDATE chats SET summary_through = ? WHERE id = ? AND summary_through > ?").run(last, m.chatId, last);
@@ -879,7 +979,7 @@ function toMessage(r: Row): Message {
 
 function toBlock(r: Row, mainPrompt: string, offstage: Set<string>): PromptBlock {
   const kind = r.kind as BlockKind;
-  const title = kind === "main" ? "Main prompt" : kind === "history" ? "Chat history" : kind === "field" ? (r.field_title as string) : (r.title as string);
+  const title = kind === "main" ? "Main prompt" : kind === "history" ? "Chat history" : kind === "field" ? (r.field_title as string) : kind === "memories" ? MEMORIES_TITLE : (r.title as string);
   const content = kind === "main" ? mainPrompt : kind === "field" ? (r.field_content as string) : kind === "text" || kind === "note" ? (r.content as string) : "";
   return {
     id: r.id as string,
@@ -896,6 +996,42 @@ function toBlock(r: Row, mainPrompt: string, offstage: Set<string>): PromptBlock
     offstage: kind === "field" && offstage.has(r.card_id as string),
     nudge: kind === "text" && r.nudge === 1,
   };
+}
+
+function toMemory(r: Row, message: Row | undefined): Memory {
+  const version = r.version as number;
+  let shown = "";
+  try {
+    shown = message ? ((JSON.parse(message.swipes as string) as string[])[version] ?? "") : "";
+  } catch {
+    shown = "";
+  }
+  let holders: string[] = [];
+  try {
+    const parsed = JSON.parse(r.holders as string) as unknown;
+    holders = Array.isArray(parsed) ? parsed.filter((h): h is string => typeof h === "string") : [];
+  } catch {
+    holders = [];
+  }
+  return {
+    id: r.id as string,
+    chatId: r.chat_id as string,
+    seq: r.seq as number,
+    version,
+    messageId: message ? (message.id as string) : null,
+    quote: r.quote as string,
+    intact: Boolean(message) && shown.includes(r.quote as string),
+    holders,
+    why: r.why as string,
+    recall: r.recall as Recall,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function checkRecall(value: unknown): Recall {
+  if (typeof value !== "string" || !RECALLS.includes(value as Recall)) throw new ValidationError("A memory comes back off, on (its line) or full (its line and the moment word for word).");
+  return value as Recall;
 }
 
 function checkRole(value: unknown): PromptBlock["role"] {
