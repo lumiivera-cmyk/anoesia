@@ -94,6 +94,13 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   without a post from you. To word it your own way, use `{{lastUserWords}}`,
   `{{lastUserParagraphs}}` and `{{paceLimit}}`. Both are ordinary blocks:
   reword, move or switch them off.
+- **Notes that clear themselves**: "Right now" and any nudge or text block can
+  be sent with the next reply only, or the next few, and then stop by itself
+  ("sent with", under the text). Good for a beat you're staging, which would
+  play twice if it stayed. Rerolling the reply sends the same notes again, and
+  rewinding gives the turns back. Once done, the words stay; "send again" or
+  new words start the count over. The agent can set a timer or rename a block
+  too, and both can be reverted.
 - **Each chat's own agent** ("<chat>'s agent" at the top of the agent panel):
   the same tools, bound to one chat, with its own personality
   (`agent/chats/<chat>/personality.md`, yours to rewrite) and a notebook for

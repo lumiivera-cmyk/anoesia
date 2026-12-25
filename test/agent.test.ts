@@ -739,3 +739,76 @@ describe("bookmarked memories, for the agent", () => {
     expect(store.memories(chat.id)[0]!.why).toBe("");
   });
 });
+
+describe("renaming and timing blocks", () => {
+  const texts = (w: ReturnType<typeof world>) => w.store.blocks(w.chat.id).filter((b) => b.kind === "text").map((b) => [b.title, b.content, b.timer, b.left]);
+  const say = (w: ReturnType<typeof world>) => w.store.addMessage({ chatId: w.chat.id, role: "assistant", author: "narrator", content: "And so." });
+
+  test("rename changes the name and path, refuses a taken one and the notes, and reverts", () => {
+    const w = world();
+    w.store.createBlock(w.chat.id, { title: "Nudge", content: "One." });
+    w.store.createBlock(w.chat.id, { title: "Nudge", content: "Two." });
+    const done = w.tool("rename", { path: "chats/Night Market/blocks/Nudge (2)", name: "Group Pace" });
+    expect(done.text).toContain("chats/Night Market/blocks/Group Pace");
+    expect(texts(w).map((t) => t.slice(0, 2))).toEqual([["Nudge", "One."], ["Group Pace", "Two."]]);
+    expect(w.tool("rename", { path: "chats/Night Market/blocks/Nudge", name: "group pace" }).text).toContain("already has a block");
+    expect(w.tool("rename", { path: "chats/Night Market/blocks/Nudge", name: " " }).text).toStartWith("Error:");
+    expect(w.tool("rename", { path: "chats/Night Market/blocks/Right now", name: "Later" }).text).toContain("keeps its name");
+    w.ws.revert(done.edits![0]!.id);
+    expect(texts(w).map((t) => t[0])).toEqual(["Nudge", "Nudge"]);
+  });
+
+  test("a turn that makes, renames, times, moves and deletes blocks reverts and comes back whole", () => {
+    const w = world();
+    w.store.createBlock(w.chat.id, { title: "Old", content: "Old words." });
+    const before = w.ws.layoutText(w.chat.id);
+    const path = "chats/Night Market/blocks/";
+    w.tool("write", { path: `${path}Beat`, content: "(The door buzzes.)" });
+    w.tool("set_timer", { path: `${path}Beat`, replies: 2 });
+    w.tool("rename", { path: `${path}Beat`, name: "Door" });
+    w.tool("write", { path: "chats/Night Market/layout", content: w.ws.layoutText(w.chat.id).replace("Door | on | system", "Door | on | user | depth 0") });
+    w.tool("rename", { path: `${path}Old`, name: "Older" });
+    w.tool("delete", { path: `${path}Older` });
+    const after = [["Door", "(The door buzzes.)", 2, 2]];
+    expect(texts(w)).toEqual(after);
+    const edits = w.agent.edits({ turnId: "turn-1", limit: 100 });
+    expect(edits).toHaveLength(6);
+    w.ws.revertEdits(edits, false, true);
+    expect(w.ws.layoutText(w.chat.id)).toBe(before);
+    expect(texts(w)).toEqual([["Old", "Old words.", null, null]]);
+    w.ws.reapplyEdits(w.agent.edits({ turnId: "turn-1", limit: 100 }));
+    expect(texts(w)).toEqual(after);
+    expect(w.ws.layoutText(w.chat.id)).toContain("Door | on | user | depth 0");
+  });
+
+  test("a conflict partway leaves the whole turn as it was", () => {
+    const w = world();
+    const path = "chats/Night Market/blocks/";
+    w.tool("write", { path: `${path}Beat`, content: "One." });
+    w.tool("write", { path: "cards/Ada Vale/Description", content: "New." });
+    w.store.updateBlock(w.store.blocks(w.chat.id).find((b) => b.title === "Beat")!.id, { content: "Mine." });
+    expect(() => w.ws.revertTurn("turn-1")).toThrow("has changed since");
+    expect(w.ws.read("cards/Ada Vale/Description").text).toBe("New.");
+    expect(w.agent.edits({ turnId: "turn-1" }).every((e) => !e.revertedAt)).toBe(true);
+  });
+
+  test("writing in a note that has run out starts it over and says so; undone after it played, nothing is in the way", () => {
+    const w = world();
+    const path = "chats/Night Market/blocks/Right now";
+    w.tool("write", { path, content: "The door buzzes." });
+    w.tool("set_timer", { path, replies: 1 });
+    say(w);
+    expect(w.tool("list", { path: "chats/Night Market/blocks" }).text).toContain("run out, not sent");
+    expect(w.tool("preview_prompt", {}).text).not.toContain("The door buzzes.");
+    const again = w.tool("write", { path, content: "Thunder." }, "turn-2");
+    expect(again.text).toContain("started over");
+    expect(again.edits).toHaveLength(2);
+    expect(w.tool("preview_prompt", {}).text).toContain("Thunder.");
+    say(w);
+    w.ws.revertTurn("turn-2");
+    expect(w.store.blocks(w.chat.id).find((b) => b.title === "Right now")).toMatchObject({ content: "The door buzzes.", timer: 1, left: 0 });
+    expect(w.tool("set_timer", { path, replies: 0 }, "turn-3").text).toContain("with every reply");
+    expect(w.tool("set_timer", { path, replies: 0 }, "turn-3").text).toContain("has no timer");
+    expect(w.tool("set_timer", { path: "prompt/main", replies: 1 }, "turn-3").text).toStartWith("Error:");
+  });
+});

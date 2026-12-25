@@ -315,6 +315,14 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE prompt_blocks_v14 RENAME TO prompt_blocks;
   CREATE INDEX prompt_blocks_chat ON prompt_blocks(chat_id, position);
   `,
+
+  // 15: turn timers (src/turns.ts). A block can be sent for a number of
+  // replies: how many (null: every reply), and the seq of the message they
+  // count from.
+  `
+  ALTER TABLE prompt_blocks ADD COLUMN timer INTEGER;
+  ALTER TABLE prompt_blocks ADD COLUMN timer_from INTEGER;
+  `,
 ];
 
 /** Open (or create) the database at `path` and bring its layout up to date. */

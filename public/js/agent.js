@@ -164,6 +164,10 @@ function callSummary(name, args) {
       return `Wrote ${path}`;
     case "delete":
       return `Deleted ${path}`;
+    case "rename":
+      return `Renamed ${path} to “${args.name}”`;
+    case "set_timer":
+      return `Timed ${path}: ${args.replies ? (args.replies === 1 ? "next reply only" : `next ${args.replies} replies`) : "every reply"}`;
     case "preview_prompt":
       return `Previewed the prompt${args.chat ? ` of ${args.chat}` : ""}`;
     case "resolve_macros":

@@ -987,3 +987,144 @@ describe("bookmarked memories", () => {
     expect((await call("GET", `/api/chats/${chat.id}/memories`)).data).toEqual([]);
   });
 });
+
+describe("turn timers", () => {
+  type B = { id: string; title: string; content: string; timer: number | null; left: number | null };
+  const BEAT = "(The door buzzes.)";
+  const block = async (chatId: string, title: string) => ((await call("GET", `/api/chats/${chatId}/blocks`)).data as B[]).find((b) => b.title === title)!;
+  const patch = async (id: string, body: unknown) => (await call("PATCH", `/api/blocks/${id}`, body)).data as B;
+  const send = async (chatId: string, content = "Hi.") => (await call("POST", `/api/chats/${chatId}/send`, { content })).data;
+  const reroll = async (chatId: string) => (await call("POST", `/api/chats/${chatId}/regenerate`, {})).data;
+  const wasSent = (text = BEAT) => JSON.stringify(received.at(-1)!.messages).includes(text);
+
+  async function staged(timer: number) {
+    const { chat } = await setUp();
+    await send(chat.id, "First.");
+    const beat = (await call("POST", `/api/chats/${chat.id}/blocks`, { title: "Beat", content: BEAT, role: "user", depth: 0, nudge: true })).data as B;
+    expect(await patch(beat.id, { timer })).toMatchObject({ timer, left: timer });
+    return { chat, beat };
+  }
+
+  test("a one-shot note goes with one reply, and with every reroll of it, then stops; its words stay", async () => {
+    const { chat, beat } = await staged(1);
+    await send(chat.id);
+    expect(wasSent()).toBe(true);
+    expect(await block(chat.id, "Beat")).toMatchObject({ timer: 1, left: 0, content: BEAT, enabled: true });
+    for (let i = 0; i < 2; i++) {
+      await reroll(chat.id);
+      expect(wasSent()).toBe(true);
+    }
+    await send(chat.id);
+    expect(wasSent()).toBe(false);
+    await reroll(chat.id);
+    expect(wasSent()).toBe(false);
+    // Setting it again sends it again.
+    await patch(beat.id, { timer: 1 });
+    await send(chat.id);
+    expect(wasSent()).toBe(true);
+  });
+
+  test("N replies, counted once each, however often they're rerolled", async () => {
+    const { chat } = await staged(2);
+    await send(chat.id);
+    await reroll(chat.id);
+    expect((await block(chat.id, "Beat")).left).toBe(1);
+    await send(chat.id);
+    expect(wasSent()).toBe(true);
+    await send(chat.id);
+    expect(wasSent()).toBe(false);
+  });
+
+  test("a note timed after a reply and used in its reroll isn't played again on the next one", async () => {
+    const { chat } = await staged(1);
+    await reroll(chat.id);
+    expect(wasSent()).toBe(true);
+    expect((await block(chat.id, "Beat")).left).toBe(0);
+    await reroll(chat.id);
+    expect(wasSent()).toBe(true);
+    await send(chat.id);
+    expect(wasSent()).toBe(false);
+  });
+
+  test("a failed reply uses nothing up", async () => {
+    const { chat } = await staged(1);
+    reply = "";
+    await send(chat.id);
+    expect((await block(chat.id, "Beat")).left).toBe(1);
+  });
+
+  test("words written while a reply is on its way are for the one after", async () => {
+    const { chat, beat } = await staged(1);
+    fake.reload({
+      async fetch(request) {
+        received.push((await request.json()) as (typeof received)[number]);
+        await Bun.sleep(80);
+        return Response.json({ model: "m", choices: [{ message: { content: "Reply." }, finish_reason: "stop" }] });
+      },
+    });
+    const sending = send(chat.id);
+    await Bun.sleep(30);
+    await patch(beat.id, { content: "(Thunder.)" });
+    await sending;
+    expect(wasSent()).toBe(true);
+    expect((await block(chat.id, "Beat")).left).toBe(1);
+    await send(chat.id);
+    expect(wasSent("(Thunder.)")).toBe(true);
+    expect((await block(chat.id, "Beat")).left).toBe(0);
+  });
+
+  test("new words in a note that has run out start it over; Right now can be timed, the other notes can't", async () => {
+    const { chat } = await setUp();
+    const now = await block(chat.id, "Right now");
+    await patch(now.id, { content: BEAT, timer: 1 });
+    await send(chat.id);
+    expect(wasSent()).toBe(true);
+    await send(chat.id);
+    expect(wasSent()).toBe(false);
+    expect((await patch(now.id, { content: "(Thunder.)" })).left).toBe(1);
+    await send(chat.id);
+    expect(wasSent("(Thunder.)")).toBe(true);
+    expect(await patch(now.id, { timer: null })).toMatchObject({ timer: null, left: null });
+    await send(chat.id);
+    expect(wasSent("(Thunder.)")).toBe(true);
+    for (const title of ["Who knows what", "Story so far", "Main prompt"]) expect((await call("PATCH", `/api/blocks/${(await block(chat.id, title)).id}`, { timer: 1 })).status).toBe(400);
+    for (const timer of [0, 1.5, "1", 1000]) expect((await call("PATCH", `/api/blocks/${now.id}`, { timer })).status).toBe(400);
+  });
+
+  test("rewinding, deleting the reply and branching give the turn back", async () => {
+    const { chat } = await staged(1);
+    const now = await block(chat.id, "Right now");
+    await patch(now.id, { content: "The hall is dark.", timer: 1 });
+    const after = await send(chat.id);
+    const [mine, theirs] = after.messages.slice(-2);
+    await send(chat.id);
+    // A branch from your message plays both; one from the reply after it doesn't.
+    const early = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: mine.id })).data;
+    const late = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: theirs.id })).data;
+    const idOf = (x: any) => x.chat?.id ?? x.id;
+    expect([(await block(idOf(early), "Beat")).left, (await block(idOf(early), "Right now")).left]).toEqual([1, 1]);
+    expect([(await block(idOf(late), "Beat")).left, (await block(idOf(late), "Right now")).left]).toEqual([0, 0]);
+    // Right now was freed and rewritten since: the rewind takes its words and timer back together.
+    await patch(now.id, { content: "Morning.", timer: null });
+    await call("POST", `/api/chats/${chat.id}/rewind`, { messageId: theirs.id });
+    expect(await block(chat.id, "Right now")).toMatchObject({ content: "The hall is dark.", timer: 1, left: 0 });
+    await call("DELETE", `/api/messages/${theirs.id}`);
+    expect((await block(chat.id, "Beat")).left).toBe(1);
+    await send(chat.id, "");
+    expect(wasSent()).toBe(true);
+    expect(wasSent("The hall is dark.")).toBe(true);
+  });
+
+  test("a timer set at a message that's rewound away still counts from the next reply", async () => {
+    const { chat, beat } = await staged(1);
+    const first = (await call("GET", `/api/chats/${chat.id}`)).data.messages[0];
+    await send(chat.id);
+    await send(chat.id);
+    await patch(beat.id, { timer: 1 });
+    await call("POST", `/api/chats/${chat.id}/rewind`, { messageId: first.id });
+    await send(chat.id, "");
+    expect(wasSent()).toBe(true);
+    await send(chat.id);
+    expect(wasSent()).toBe(false);
+  });
+});

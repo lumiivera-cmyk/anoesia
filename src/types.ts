@@ -131,6 +131,8 @@ export interface StoryState {
   offstage: string[];
   /** How far the summary reached (missing in stories saved before summaries). */
   summary?: { through: number; hash: string };
+  /** The notes' turn timers, by title: only notes that had one. */
+  timers?: Record<string, { length: number; from: number }>;
 }
 
 /** App-wide settings. */
@@ -242,6 +244,9 @@ export interface PromptBlock {
   offstage: boolean;
   /** A text block shown in the chat's scene menu as a nudge, whatever its name, role or depth. */
   nudge: boolean;
+  /** How many replies it's sent for (null: every reply), and how many of those are still to come (0: it has run out). See src/turns.ts. */
+  timer: number | null;
+  left: number | null;
 }
 
 

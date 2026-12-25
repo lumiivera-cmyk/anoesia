@@ -84,6 +84,18 @@ export const TOOL_SPECS: ToolSpec[] = [
     ["path"],
   ),
   tool(
+    "rename",
+    "Give one of a chat's own prompt blocks (a nudge, a text block) another name, keeping its text, place and settings. Its path changes with it. Chat notes, card fields and the main prompt keep their names. Only when asked. Logged and revertable.",
+    { path: str("The block, e.g. 'chats/Night Market/blocks/Nudge (2)'."), name: str("Its new name, one no other block in the chat has.") },
+    ["path", "name"],
+  ),
+  tool(
+    "set_timer",
+    "Send a block for the next N replies only, then stop by itself: for a beat that should play once ('the door buzzes' in Right now, or in a nudge) and not repeat. Works on Right now and a chat's own blocks. Rerolling a reply sends the same notes again without using up another turn. Once it has run out the block keeps its text but isn't sent; writing new text in it, or setting the timer again, starts it over. Only when asked. Logged and revertable.",
+    { path: str("The block, e.g. 'chats/Night Market/blocks/Right now'."), replies: int("How many replies to send it for, from the next one. 1: the next reply only. 0: no timer, sent every time.") },
+    ["path", "replies"],
+  ),
+  tool(
     "preview_prompt",
     "See exactly what the roleplay model would be sent for a chat's next reply, block by block, with macros filled. Older messages are cut short unless full is true.",
     { chat: str("The chat's name. Default: the open chat."), full: bool("Show every message in full. Default false.") },
@@ -199,6 +211,14 @@ function describeEdit(e: AgentEdit): string {
   return `${e.id}  ${what} ${e.path}${e.revertedAt ? " (reverted)" : ""}  ${e.createdAt.slice(0, 16).replace("T", " ")}`;
 }
 
+/** New words in a block whose timer had run out send it again: do that, and say so. */
+function withTimer(result: ToolResult, env: ToolEnv): ToolResult {
+  const restarted = result.edits?.[0] && env.ws.restartTimer(result.edits[0], env.ctx);
+  if (!restarted) return result;
+  const replies = parseInt(restarted.after!);
+  return { text: `${result.text} Its timer had run out, so it started over: sent with the next ${replies === 1 ? "reply only" : `${replies} replies`} (change id: ${restarted.id}).`, edits: [...result.edits!, restarted] };
+}
+
 const TOOLS: Record<string, (args: Args, env: ToolEnv) => ToolResult> = {
   list(args, env) {
     const path = typeof args.path === "string" ? args.path : "";
@@ -261,12 +281,24 @@ const TOOLS: Record<string, (args: Args, env: ToolEnv) => ToolResult> = {
     if (count > 1 && args.replace_all !== true) throw new Error(`That text is in ${full} ${count} times. Include more of the words around it to pick one, or set replace_all.`);
     const next = args.replace_all === true ? current.split(find).join(replace) : current.replace(find, () => replace);
     const edit = env.ws.write(full, next, env.ctx);
-    return { text: `Edited ${full}${count > 1 ? ` (${count} places)` : ""}. Change id: ${edit.id}.`, edits: [edit] };
+    return withTimer({ text: `Edited ${full}${count > 1 ? ` (${count} places)` : ""}. Change id: ${edit.id}.`, edits: [edit] }, env);
   },
 
   write(args, env) {
     const edit = env.ws.write(text(args.path, "path"), text(args.content, "content"), env.ctx);
-    return { text: `${edit.before === null ? "Created" : "Rewrote"} ${edit.path}. Change id: ${edit.id}.`, edits: [edit] };
+    return withTimer({ text: `${edit.before === null ? "Created" : "Rewrote"} ${edit.path}. Change id: ${edit.id}.`, edits: [edit] }, env);
+  },
+
+  rename(args, env) {
+    const edit = env.ws.rename(text(args.path, "path"), text(args.name, "name"), env.ctx);
+    return { text: `Renamed ${edit.path}: it's "${edit.after}" now, at ${edit.path.split("/").slice(0, 3).join("/")}/${edit.after!.replace(/\//g, "-")}. Change id: ${edit.id}.`, edits: [edit] };
+  },
+
+  set_timer(args, env) {
+    if (!Number.isInteger(args.replies) || (args.replies as number) < 0) throw new Error("replies must be a whole number, 0 for no timer.");
+    const replies = args.replies as number;
+    const edit = env.ws.setTimer(text(args.path, "path"), replies || null, env.ctx);
+    return { text: `${edit.path} is sent ${replies === 0 ? "with every reply" : replies === 1 ? "with the next reply only" : `with the next ${replies} replies`}. Change id: ${edit.id}.`, edits: [edit] };
   },
 
   delete(args, env) {
@@ -290,7 +322,7 @@ const TOOLS: Record<string, (args: Args, env: ToolEnv) => ToolResult> = {
 
   resolve_macros(args, env) {
     const chatId = chatOf(env, args.chat);
-    const probe: PromptBlock = { id: "__probe", chatId, kind: "text", cardId: null, fieldId: null, title: "probe", content: text(args.text, "text"), role: "system", enabled: true, depth: null, position: 1e9, offstage: false, nudge: false };
+    const probe: PromptBlock = { id: "__probe", chatId, kind: "text", cardId: null, fieldId: null, title: "probe", content: text(args.text, "text"), role: "system", enabled: true, depth: null, position: 1e9, offstage: false, nudge: false, timer: null, left: null };
     const prompt = buildPreview(env, chatId, probe);
     return { text: prompt.blocks.find((b) => b.source === "block:__probe")?.content ?? "(empty)" };
   },
