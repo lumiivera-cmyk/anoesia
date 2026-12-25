@@ -600,6 +600,28 @@ export function createApp(config: Config): App {
       if (method === "PATCH") return json(store.updateMemory(p[0]!, await body()));
       if (method === "DELETE") return (store.deleteMemory(p[0]!), json({ ok: true }));
     }
+    // Lore notes (src/lore.ts): facts that wake when their name or a cue word comes up.
+    if ((p = m("/api/chats/:id/lore"))) {
+      if (method === "GET") return json(store.loreView(p[0]!));
+      if (method === "POST") {
+        const made = store.addLore(p[0]!, await body());
+        history.lore(null, made, cardName);
+        return json(store.loreView(made.chatId).find((n) => n.id === made.id));
+      }
+    }
+    if ((p = m("/api/lore/:id"))) {
+      const before = store.loreNote(p[0]!);
+      if (method === "PATCH") {
+        const after = store.updateLore(before.id, await body());
+        history.lore(before, after, cardName);
+        return json(store.loreView(after.chatId).find((n) => n.id === after.id));
+      }
+      if (method === "DELETE") {
+        store.deleteLore(before.id);
+        history.lore(before, null, cardName);
+        return json({ ok: true });
+      }
+    }
     // The story export: this chat's whole story (it and its branches) as one JSON file (src/export.ts).
     if ((p = m("/api/chats/:id/export")) && method === "GET") {
       const chat = store.chat(p[0]!);
@@ -638,7 +660,9 @@ export function createApp(config: Config): App {
         const prefix = `chats/${chatId}/`;
         if (f.path.startsWith(prefix)) agent.writeFile(`chats/${chat.id}/${f.path.slice(prefix.length)}`, f.content);
       }
-      return json(chatView(chat.id));
+      // Lore written after that message came along held back: say which.
+      const held = new Set(store.loreNotes(chatId).filter((n) => n.parked).map((n) => n.name));
+      return json({ ...chatView(chat.id), loreParked: store.loreNotes(chat.id).filter((n) => n.parked && !held.has(n.name)).map((n) => n.name) });
     }
     // Rewind: keep the chat up to this message, and let everything after it go.
     if ((p = m("/api/chats/:id/rewind")) && method === "POST") {

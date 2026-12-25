@@ -6,6 +6,7 @@
  *   chats ──< chat_cast >── cards
  *   chats ──< messages
  *   chats ──< prompt_blocks
+ *   chats ──< memories, lore
  *
  * Each step in MIGRATIONS moves the layout one version on. SQLite keeps the
  * version in the file (`user_version`), so an old database is upgraded on
@@ -322,6 +323,57 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE prompt_blocks ADD COLUMN timer INTEGER;
   ALTER TABLE prompt_blocks ADD COLUMN timer_from INTEGER;
+  `,
+
+  // 16: lore notes (src/lore.ts). Short facts that wake when their name or
+  // a cue word comes up. lore_snapshots keeps a chat's notes as they stood
+  // at its messages, once per state (a message's story points at one by
+  // hash). Blocks gain the 'lore' kind; the blocks table is rebuilt without
+  // its list of kinds, so the next kind won't need this again.
+  `
+  CREATE TABLE IF NOT EXISTS lore (
+    id         TEXT PRIMARY KEY,
+    chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    cues       TEXT NOT NULL DEFAULT '[]',       -- JSON: words
+    wake       TEXT NOT NULL DEFAULT 'cue' CHECK (wake IN ('cue', 'on', 'off')),
+    stay       INTEGER NOT NULL DEFAULT 5,       -- turns after the last mention
+    known      TEXT NOT NULL DEFAULT 'null',     -- JSON: card ids, "everyone" or null
+    parked     INTEGER NOT NULL DEFAULT 0,       -- held back by a rewind or branch
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS lore_chat ON lore(chat_id);
+
+  CREATE TABLE IF NOT EXISTS lore_snapshots (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    hash    TEXT NOT NULL,
+    notes   TEXT NOT NULL,                       -- JSON: the lore rows
+    PRIMARY KEY (chat_id, hash)
+  );
+
+  CREATE TABLE prompt_blocks_v16 (
+    id       TEXT PRIMARY KEY,
+    chat_id  TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    kind     TEXT NOT NULL,
+    card_id  TEXT REFERENCES cards(id) ON DELETE CASCADE,
+    field_id TEXT REFERENCES card_fields(id) ON DELETE CASCADE,
+    title    TEXT NOT NULL DEFAULT '',
+    content  TEXT NOT NULL DEFAULT '',
+    role     TEXT NOT NULL DEFAULT 'system' CHECK (role IN ('system', 'user', 'assistant')),
+    enabled  INTEGER NOT NULL DEFAULT 1,
+    depth    INTEGER,
+    position INTEGER NOT NULL,
+    nudge    INTEGER NOT NULL DEFAULT 0,
+    timer    INTEGER,
+    timer_from INTEGER
+  );
+  INSERT INTO prompt_blocks_v16 (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge, timer, timer_from)
+    SELECT id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge, timer, timer_from FROM prompt_blocks;
+  DROP TABLE prompt_blocks;
+  ALTER TABLE prompt_blocks_v16 RENAME TO prompt_blocks;
+  CREATE INDEX prompt_blocks_chat ON prompt_blocks(chat_id, position);
   `,
 ];
 

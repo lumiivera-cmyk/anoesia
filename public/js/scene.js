@@ -30,10 +30,15 @@
  * message's actions, js/memories.js): who holds each, the moment itself,
  * and the line about why it mattered, written right here. Each is on (its
  * line goes into the prompt), on with the moment word for word, or off.
+ *
+ * "Lore" lists the chat's lore notes (src/lore.ts, drawn by js/lore.js):
+ * facts that wait outside the prompt until their name or a cue word comes
+ * up. Each row says whether it's awake and why; tap it to write it.
  */
 
 import { $, api, attempt, cardById, escapeHtml, fitText, gem, listNames, state } from "./core.js";
 import { icon } from "./icons.js";
+import { isAwake, loreHtml, loreState } from "./lore.js";
 import { confirmDialog, openOverlay, place } from "./overlay.js";
 import { canBeTimed, ranOut, timerAsked, timerHtml } from "./timer.js";
 
@@ -54,6 +59,9 @@ const PRESETS = [
 let blocks = [];
 /** This chat's bookmarked memories (GET /api/chats/:id/memories). */
 let memories = [];
+/** This chat's lore notes, each with whether it's awake (GET /api/chats/:id/lore), and which are open. */
+let lore = [];
+const openLore = new Set();
 /** How the story so far stands (GET /api/chats/:id/summary). */
 let summary = null;
 let summaryPoll = 0;
@@ -108,13 +116,15 @@ export async function openScene(opener) {
 }
 
 async function reload() {
-  const [all, sum, mems] = await Promise.all([
+  const [all, sum, mems, notesOfLore] = await Promise.all([
     attempt(() => api("GET", `/api/chats/${state.chatId}/blocks`)),
     attempt(() => api("GET", `/api/chats/${state.chatId}/summary`)),
     attempt(() => api("GET", `/api/chats/${state.chatId}/memories`)),
+    attempt(() => api("GET", `/api/chats/${state.chatId}/lore`)),
   ]);
-  if (!all || !sum || !mems) return false;
-  blocks = all.filter((b) => b.kind === "note" || isNudge(b) || b.kind === "memories");
+  if (!all || !sum || !mems || !notesOfLore) return false;
+  lore = notesOfLore;
+  blocks = all.filter((b) => b.kind === "note" || isNudge(b) || b.kind === "memories" || b.kind === "lore");
   memories = mems;
   summary = sum;
   watchFolding();
@@ -256,6 +266,11 @@ function render() {
   const memoryRows = memories.map((m) => memoryHtml(m, value)).join("");
   const mb = memoriesBlock();
   const memoriesNote = mb && !mb.enabled ? "switched off on the prompts page" : "sent while on, for whoever's onstage";
+  const loreRows = lore.map((n) => loreHtml(n, { open: openLore.has(n.id), value: (field) => typed.get(`${n.id}:${field}`) ?? loreField(n, field), saved: saved(n.id) })).join("");
+  const held = lore.filter((n) => n.parked).length;
+  const heldRow = held
+    ? `<li class="sc-note"><p class="sc-sum-warn" role="note">${plural(held, "note")} held back: written after the point you went back to, so ${held === 1 ? "it" : "they"} may tell what hasn't happened yet. <button type="button" class="btn ghost press sc-inline" data-lore-release>use ${held === 1 ? "it" : "them"} anyway</button></p></li>`
+    : "";
   const presetButtons = PRESETS.filter((p) => !nudges().some((n) => n.title === p.title || n.content.includes(p.marker)))
     .map((p) => `<button type="button" class="raised press btn" data-preset="${p.preset}">${icon.plus(16)}${p.label}</button>`)
     .join("");
@@ -270,9 +285,34 @@ function render() {
     <ul class="sc-list" aria-labelledby="sc-notes-h">${noteRows}</ul>
     <h3 class="eyebrow sc-h" id="sc-mem-h">What comes to mind <span class="meta">${memoriesNote}</span></h3>
     <ul class="sc-list" aria-labelledby="sc-mem-h">${memoryRows || `<li class="meta sc-empty">No memories yet. Bookmark one from a message's actions.</li>`}</ul>
+    <h3 class="eyebrow sc-h" id="sc-lore-h">Lore <span class="meta" data-lore-count>${loreCount()}</span></h3>
+    <ul class="sc-list" aria-labelledby="sc-lore-h">${heldRow}${loreRows || `<li class="meta sc-empty">None yet. A side character, a place, a birthday: it costs nothing until someone mentions it.</li>`}</ul>
+    <div class="sc-add"><button type="button" class="raised press btn" data-new-lore>${icon.plus(16)}lore note</button></div>
     <h3 class="eyebrow sc-h" id="sc-nudges-h">Nudges <span class="meta">sent right after your post, as you</span></h3>
     <ul class="sc-list" aria-labelledby="sc-nudges-h">${nudgeRows || `<li class="meta sc-empty">None in this chat.</li>`}</ul>
     <div class="sc-add"><button type="button" class="raised press btn" data-new-nudge>${icon.plus(16)}your own</button>${presetButtons}</div>`;
+}
+
+/** A lore note's field as it's typed: its cues as one line. */
+const loreField = (n, field) => (field === "cues" ? n.cues.join(", ") : n[field]);
+
+function loreCount() {
+  const block = blocks.find((b) => b.kind === "lore");
+  if (block && !block.enabled) return "switched off on the prompts page";
+  return lore.length ? `${lore.filter(isAwake).length} of ${lore.length} awake for the next reply` : "sent only when it comes up";
+}
+
+/** Show each note's state as it is now, without redrawing what's being typed. */
+function showLoreStates() {
+  for (const n of lore) {
+    const el = menu().querySelector(`[data-lore-state="${CSS.escape(n.id)}"]`);
+    if (!el) continue;
+    el.textContent = loreState(n);
+    el.previousElementSibling.textContent = n.name;
+    el.closest("[data-lore]").classList.toggle("is-awake", isAwake(n));
+  }
+  const count = menu().querySelector("[data-lore-count]");
+  if (count) count.textContent = loreCount();
 }
 
 /** A bookmarked memory: who holds it, the moment, its line, and how it comes back. */
@@ -311,6 +351,16 @@ function redraw(selector) {
   if (selector) menu().querySelector(selector)?.focus();
 }
 
+/** Which lore is awake may have changed: look again, touching only what each row says. */
+async function refreshLore() {
+  if (!lore.length) return;
+  const chatId = state.chatId;
+  const now = await api("GET", `/api/chats/${chatId}/lore`).catch(() => null);
+  if (!now || state.chatId !== chatId) return;
+  lore = now;
+  showLoreStates();
+}
+
 /** A block as the server has it now, its timer redrawn alone, so nothing being typed is touched. */
 function takeTimer(fresh) {
   blocks = blocks.map((b) => (b.id === fresh.id ? { ...b, timer: fresh.timer, left: fresh.left } : b));
@@ -327,10 +377,11 @@ async function onTimer(e) {
   const done = await attempt(() => api("PATCH", `/api/blocks/${asked.id}`, { timer: asked.timer }));
   takeTimer(done ?? blocks.find((b) => b.id === asked.id));
   menu().querySelector(`[data-timer="${CSS.escape(asked.id)}"]`)?.focus();
+  void refreshLore();
   return true;
 }
 
-/** A reply was saved while the menu is open: the timers moved on. */
+/** A reply was saved while the menu is open: the timers moved on, and lore with them. */
 async function refreshTimers() {
   if (!menu().open) return;
   const chatId = state.chatId;
@@ -340,12 +391,14 @@ async function refreshTimers() {
     const old = blocks.find((x) => x.id === b.id);
     if (old && (old.timer !== b.timer || old.left !== b.left)) takeTimer(b);
   }
+  void refreshLore();
 }
 
 async function onClick(e) {
   if (await onTimer(e)) return;
   if (await onSummary(e)) return;
   if (await onMemory(e)) return;
+  if (await onLore(e)) return;
   const sw = e.target.closest("[data-stage]");
   if (sw) {
     const id = sw.dataset.stage;
@@ -416,6 +469,75 @@ async function onMemory(e) {
   return true;
 }
 
+async function onLore(e) {
+  if (e.target.closest("[data-new-lore]")) {
+    const taken = new Set(lore.map((n) => n.name.toLowerCase()));
+    let name = "New note";
+    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `New note ${i}`;
+    const made = await attempt(() => api("POST", `/api/chats/${state.chatId}/lore`, { name }));
+    if (!made) return true;
+    lore = [...lore, made];
+    openLore.add(made.id);
+    redraw(`[data-text="${CSS.escape(made.id)}:name"]`);
+    const input = menu().querySelector(`[data-text="${CSS.escape(made.id)}:name"]`);
+    input?.select();
+    input?.closest("li").scrollIntoView({ block: "nearest" });
+    return true;
+  }
+  if (e.target.closest("[data-lore-release]")) {
+    for (const n of lore.filter((x) => x.parked)) {
+      const done = await attempt(() => api("PATCH", `/api/lore/${n.id}`, { wake: n.wake }));
+      if (!done) break;
+      lore = lore.map((x) => (x.id === n.id ? done : x));
+    }
+    redraw("[data-new-lore]");
+    return true;
+  }
+  const row = e.target.closest("[data-lore]");
+  const el = e.target.closest("[data-lore-open], [data-lore-wake], [data-lore-stay], [data-lore-knows], [data-lore-remove]");
+  if (!row || !el) return false;
+  if (el.getAttribute("aria-disabled") === "true") return true;
+  const id = row.dataset.lore;
+  const n = lore.find((x) => x.id === id);
+  if (!n) return true;
+  const within = (sel) => `[data-lore="${CSS.escape(id)}"] ${sel}`;
+  if (el.dataset.loreOpen) {
+    // Closing takes its fields away, so what's typed goes first.
+    if (openLore.has(id)) {
+      await flushAll();
+      openLore.delete(id);
+    } else openLore.add(id);
+    redraw(within("[data-lore-open]"));
+    return true;
+  }
+  if (el.dataset.loreRemove) {
+    const text = menu().querySelector(`[data-text="${CSS.escape(id)}:content"]`)?.value ?? n.content;
+    if (text.trim() && !(await confirmDialog({ title: `Remove ${n.name}?`, body: "This lore note goes from this chat. Branches keep their own copy.", confirm: "remove", opener: el }))) return true;
+    for (const field of ["name", "content", "cues"]) clearTimeout(timers.get(`${id}:${field}`)), timers.delete(`${id}:${field}`);
+    await Promise.all(["name", "content", "cues"].map((field) => inflight.get(`${id}:${field}`)));
+    if (!(await attempt(() => api("DELETE", `/api/lore/${id}`)))) return true;
+    lore = lore.filter((x) => x.id !== id);
+    openLore.delete(id);
+    redraw("[data-new-lore]");
+    return true;
+  }
+  let change;
+  let focus;
+  if (el.dataset.loreWake) (change = { wake: el.dataset.loreWake }), (focus = `[data-lore-wake="${el.dataset.loreWake}"]`);
+  else if (el.dataset.loreStay) (change = { stay: n.stay + Number(el.dataset.loreStay) }), (focus = `[data-lore-stay="${el.dataset.loreStay}"]`);
+  else {
+    const who = el.dataset.loreKnows;
+    const now = Array.isArray(n.known) ? n.known : [];
+    change = { known: who === "everyone" ? (n.known === "everyone" ? null : "everyone") : now.includes(who) ? now.filter((x) => x !== who) : [...now, who] };
+    focus = `[data-lore-knows="${CSS.escape(who)}"]`;
+  }
+  const done = await attempt(() => api("PATCH", `/api/lore/${id}`, change));
+  if (!done) return true;
+  lore = lore.map((x) => (x.id === id ? done : x));
+  redraw(within(focus));
+  return true;
+}
+
 // ---------------------------------------------------------------- texts written in place
 
 function autosize(area, reveal = false) {
@@ -459,6 +581,17 @@ async function save(key, text) {
       memories = memories.map((m) => (m.id === id ? { ...m, [field]: done[field] } : m));
       return showSaved(key, "saved");
     }
+    const note = lore.find((n) => n.id === id);
+    if (note) {
+      if (field === "name" && !text.trim()) return showSaved(key, "needs a name");
+      if (loreField(note, field) === text.trim()) return showSaved(key, "");
+      showSaved(key, "saving…");
+      const done = await attempt(() => api("PATCH", `/api/lore/${id}`, { [field]: text }));
+      if (!done) return showSaved(key, "not saved");
+      lore = lore.map((n) => (n.id === id ? done : n));
+      showLoreStates();
+      return showSaved(key, "saved");
+    }
     const block = blocks.find((b) => b.id === id);
     if (!block) return;
     const value = field === "title" ? text.trim() : text;
@@ -470,6 +603,8 @@ async function save(key, text) {
     blocks = blocks.map((b) => (b.id === id ? { ...b, [field]: done[field] } : b));
     if (block.left !== done.left) takeTimer(done); // new words start a timer that had run out again
     showSaved(key, "saved");
+    // A name in "Right now" wakes its lore.
+    if (block.title === "Right now") void refreshLore();
   })();
   inflight.set(key, run);
   await run;

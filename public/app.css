@@ -495,6 +495,29 @@ dialog.scene-menu{width:340px;padding:6px;max-height:min(80dvh,600px);overflow:a
 .sc-quote p{margin:2px 0 0;padding-left:10px;border-left:2px solid var(--blue);white-space:pre-wrap;line-height:18px;max-height:30vh;overflow:auto}
 .scene-menu .sc-mem-full{align-self:flex-start;width:auto;height:36px;padding:0 10px;gap:6px;font-size:var(--fs-xs);font-weight:400;color:var(--ink-3)}
 .scene-menu .sc-mem-full[aria-pressed="true"]{color:var(--blue-ink);font-weight:700}
+/* Lore: rows that open into the note */
+.sc-lore{display:flex;flex-direction:column}
+.scene-menu .sc-lore-row{display:flex;align-items:center;gap:10px;width:100%;height:auto;min-height:52px;padding:6px 12px;border:0;border-radius:12px;background:transparent;font:inherit;text-align:left;color:var(--ink-1);cursor:pointer}
+.scene-menu .sc-lore-row:hover{background:var(--sunk-bg)}
+.sc-lore-row svg{flex:none;color:var(--ink-4);transition:transform .15s ease}
+.sc-lore-row[aria-expanded="true"] svg{transform:rotate(90deg)}
+.sc-lore-dot{flex:none;width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink-4)}
+.sc-lore.is-awake .sc-lore-dot{background:var(--blue);box-shadow:0 0 6px var(--blue)}
+.sc-lore.is-open .sc-text .meta{white-space:normal}
+.sc-lore-body{display:flex;flex-direction:column;gap:6px;padding:2px 12px 10px 30px}
+.sc-lore-body .field-label{margin-top:4px}
+.sc-lore-body textarea,.sc-lore-in{display:block;width:100%;box-sizing:border-box;resize:none;border:0;border-radius:12px;padding:9px 12px;font:inherit;font-size:var(--fs-sm);line-height:1.5;color:var(--ink-1)}
+.sc-lore-in{min-height:var(--hit)}
+.sc-lore-body textarea{min-height:64px}
+.sc-lore-body textarea::placeholder,.sc-lore-in::placeholder{color:var(--ink-4)}
+.sc-lore-seg{display:flex;padding:3px;border-radius:var(--r-md);margin-top:6px}
+.scene-menu .sc-lore-seg button{flex:1;height:var(--hit);padding:0 6px;border:0;border-radius:var(--r-sm);background:transparent;justify-content:center;font-size:var(--fs-sm);font-weight:700;color:var(--ink-3)}
+.scene-menu .sc-lore-seg button[aria-pressed="true"]{background:var(--seg-on);color:var(--ink-1);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 2px 6px rgba(0,0,0,.6)}
+.scene-menu .step{width:var(--hit);height:var(--hit);flex:none;padding:0;justify-content:center}
+.sc-lore-body .depth .meta{flex:1}
+.sc-lore-hint{margin:0;font-size:var(--fs-xs);line-height:18px}
+.sc-lore-foot{display:flex;align-items:center;justify-content:space-between;min-height:var(--hit)}
+.scene-menu .bm-holder{width:auto}
 /* Bookmarking a memory from a message */
 .bm-paras{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .bm-para{display:block;width:100%;text-align:left;border:0;border-radius:12px;padding:10px 12px;font:inherit;font-size:var(--fs-sm);line-height:1.5;color:var(--ink-3);cursor:pointer;box-shadow:var(--sunk-shadow),inset 0 0 0 1px transparent}

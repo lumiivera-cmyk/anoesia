@@ -299,8 +299,8 @@ describe("the prompts page", () => {
     await call("PATCH", `/api/chats/${chat.id}`, { cast: [...cast.filter((id) => id !== cast[2]), extra.id] });
     let blocks = (await call("GET", `/api/chats/${chat.id}/blocks`)).data;
     // Just before the history, ahead of the chat's notes.
-    expect(blocks.slice(-6).map((b: any) => b.title)).toEqual(["System prompt", "Story so far", "Right now", "Who knows what", "What comes to mind", "Chat history"]);
-    expect(blocks.at(-6)).toMatchObject({ cardId: extra.id });
+    expect(blocks.slice(-7).map((b: any) => b.title)).toEqual(["System prompt", "Story so far", "Right now", "Who knows what", "Lore", "What comes to mind", "Chat history"]);
+    expect(blocks.at(-7)).toMatchObject({ cardId: extra.id });
     expect(blocks.some((b: any) => b.cardId === cast[2])).toBe(false);
 
     const ada = (await call("GET", "/api/state")).data.cards.find((c: any) => c.id === cast[5]);
@@ -363,7 +363,7 @@ describe("chat notes", () => {
       ["Right now", "", "system"],
       ["Who knows what", "", "system"],
     ]);
-    expect(blocks.at(-3).title).toBe("Who knows what");
+    expect(blocks.at(-4).title).toBe("Who knows what");
     expect(blocks.at(-2).title).toBe("What comes to mind");
     let preview = (await call("GET", `/api/chats/${chat.id}/preview`)).data;
     expect(preview.blocks.some((b: any) => b.label === "Right now" || b.label === "Who knows what")).toBe(false);
@@ -409,7 +409,7 @@ describe("cards", () => {
     const moved = (await call("PATCH", `/api/cards/${card.id}`, { fields: [sys, desc, custom, adv] })).data;
     expect(moved.fields.map((f: any) => f.key)).toEqual(["system", "description", "custom", "advanced"]);
     blocks = (await call("GET", `/api/chats/${chat.id}/blocks`)).data;
-    expect(blocks.map((b: any) => b.title)).toEqual(["Main prompt", "System prompt", "Description", "Advanced description", "Story so far", "Right now", "Who knows what", "What comes to mind", "Chat history", "Voice bank"]);
+    expect(blocks.map((b: any) => b.title)).toEqual(["Main prompt", "System prompt", "Description", "Advanced description", "Story so far", "Right now", "Who knows what", "Lore", "What comes to mind", "Chat history", "Voice bank"]);
   });
 
   test("a card's colour is a preset or a hex, and a custom colour is remembered", async () => {
@@ -985,6 +985,52 @@ describe("bookmarked memories", () => {
     expect((await call("GET", `/api/chats/${chat.id}/memories`)).data.map((m: any) => m.why)).toEqual(["First look."]);
     await call("DELETE", `/api/messages/${all[1].id}`);
     expect((await call("GET", `/api/chats/${chat.id}/memories`)).data).toEqual([]);
+  });
+});
+
+describe("lore notes", () => {
+  test("a note goes with the replies after its name comes up, and not before", async () => {
+    const { chat } = await setUp();
+    const orla = (await call("POST", `/api/chats/${chat.id}/lore`, { name: "Orla", content: "Runs the ferry with {{user}}.", cues: "ferry, Pier Nine", stay: 1 })).data;
+    expect(orla).toMatchObject({ awake: false, cues: ["ferry", "Pier Nine"] });
+    const sent = () => received.at(-1)!.messages[0]!.content;
+
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Morning." });
+    expect(sent()).not.toContain("## Lore");
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Where's Orla?" });
+    expect(sent()).toContain("## Lore\n\nFacts about people");
+    expect(sent()).toContain("### Orla\nRuns the ferry with Hana.");
+    // Rerolled, it goes again; the next turn it doesn't.
+    await call("POST", `/api/chats/${chat.id}/regenerate`, {});
+    expect(sent()).toContain("### Orla");
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Never mind." });
+    expect(sent()).not.toContain("### Orla");
+
+    expect((await call("PATCH", `/api/lore/${orla.id}`, { wake: "on" })).data).toMatchObject({ awake: true, by: "hand" });
+    expect((await call("PATCH", `/api/lore/${orla.id}`, { stay: 0 })).status).toBe(400);
+    expect((await call("DELETE", `/api/lore/${orla.id}`)).status).toBe(200);
+    expect((await call("PATCH", `/api/lore/${orla.id}`, { stay: 2 })).status).toBe(404);
+  });
+
+  test("rewinding and branching say which notes they held back; the export has the notes and their edits", async () => {
+    const { chat, cast } = await setUp();
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "One." });
+    const [first] = (await call("GET", `/api/chats/${chat.id}`)).data.messages;
+    await call("POST", `/api/chats/${chat.id}/lore`, { name: "Orla", content: "Runs the ferry.", known: [cast.at(-1)] });
+    await call("POST", `/api/chats/${chat.id}/send`, { content: "Two." });
+
+    const branch = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: first.id })).data;
+    expect(branch.loreParked).toEqual(["Orla"]);
+    const story = (await call("GET", `/api/chats/${chat.id}/export`)).data;
+    const main = story.chats.find((c: any) => c.id === chat.id);
+    expect(main.lore).toMatchObject([{ name: "Orla", known: ["Ada Vale"], wake: "cue" }]);
+    expect(main.storyTimeline.map((e: any) => e.lore?.length)).toEqual([0, 1, undefined]);
+    expect(story.chats.find((c: any) => c.id === branch.chat.id).lore).toMatchObject([{ name: "Orla", parked: true }]);
+    expect(story.promptHistory).toContainEqual(expect.objectContaining({ what: "Lore / Orla", before: null }));
+
+    const back = (await call("POST", `/api/chats/${chat.id}/rewind`, { messageId: first.id })).data;
+    expect(back.loreParked).toEqual(["Orla"]);
+    expect((await call("GET", `/api/chats/${chat.id}/lore`)).data[0]).toMatchObject({ parked: true, awake: false });
   });
 });
 
