@@ -29,7 +29,7 @@ const README = [
   "chats[].storyTimeline: the chat's notes (Right now, Who knows what, Story so far), who was offstage and how far the summary reached, as they stood when each message was the latest. Only what changed since the entry before is listed; the first entry lists everything. Messages from before the app saved this have no entry. chats[].notes is how they stand now.",
   "chats[].memories: bookmarked memories, a passage of a message (seq, the version shown when it was bookmarked, its words) held by cast members, with a line in their voice about why it mattered. 'recall' is off, on (the line goes into the prompt's What comes to mind) or full (the line and the passage). 'intact' is false when the message no longer says it word for word. A branch has its own copy of the memories from before it branched.",
   "chats[].rewound: messages a rewind cut from that chat, oldest rewind first. They are out of the chat and the prompt, kept only for this.",
-  "chats[].prompt: the chat's prompt blocks in order (enabled, role, depth: null means in its place, N means N messages from the end). Card fields' text is in cards[].",
+  "chats[].prompt: the chat's prompt blocks in order (enabled, role, depth: null means in its place, N means N messages from the end). Card fields' text is in cards[]. 'timer' means a block is sent for that many replies, 'left' how many of them are still to come (0: it has run out and isn't sent).",
   "promptHistory: your own edits to this story's blocks, notes, block order and cast, and to the main prompt and the cast's card fields while this story was the one being played (from its first message until another story's next message after its last), oldest first. Logged only since exports existed. A Story so far note tightened by the model, and undoing that, are logged here too (a branch also lists the ones its parent had). The agent's edits are under agent.sessions[].edits.",
   "agent.sessions: every agent conversation that is bound to a chat in this story or changed it (its blocks, notes, messages, cast or agent files; or the main prompt or a cast card while this story was the one being played), in full: 'hidden' marks an earlier, rerolled version of an answer; 'reverted' marks an edit that was undone; 'setAside' marks one undone by a reroll.",
   "Times are UTC (ISO 8601).",
@@ -171,6 +171,7 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
         role: b.role,
         depth: b.depth,
         ...(b.nudge ? { nudge: true } : {}),
+        ...(b.timer !== null ? { timer: b.timer, left: b.left } : {}),
         ...(b.kind === "field" ? { cardId: b.cardId, fieldId: b.fieldId, offstage: b.offstage } : {}),
         ...(b.kind === "text" || b.kind === "memories" ? { content: b.content } : {}),
       })),
@@ -199,7 +200,7 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
     const [kind, id = ""] = e.target.split(":");
     const rest = e.target.slice(kind!.length + 1);
     if (kind === "message") return ids.has(messageChat.get(id) ?? "");
-    if (kind === "block") return ids.has(blockChat.get(id) ?? "") || [...ids].some((c) => e.path.includes(c));
+    if (kind === "block" || kind === "title" || kind === "timer") return ids.has(blockChat.get(id) ?? "") || [...ids].some((c) => e.path.includes(c));
     if (kind === "cast" || kind === "layout") return ids.has(id);
     if (kind === "memory") return ids.has(memoryChat.get(id) ?? "");
     if (kind === "file") return [...ids].some((c) => rest.startsWith(`chats/${c}/`));

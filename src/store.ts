@@ -8,9 +8,10 @@
 import type { Database } from "bun:sqlite";
 import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
-import { CHAT_NOTES, DEFAULT_MAIN_PROMPT } from "./prompt.ts";
+import { CHAT_NOTES, DEFAULT_MAIN_PROMPT, NOW_NOTE } from "./prompt.ts";
 import { MAX_QUOTE, MAX_WHY, MEMORIES_TITLE, RECALLS, memoriesText } from "./memories.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash, namesLost } from "./summary.ts";
+import { type Timer, checkTimer, ranOut, repliesAfter } from "./turns.ts";
 import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Memory, Message, Photo, Profile, PromptBlock, ProviderId, Recall, ReasoningEffort, Settings } from "./types.ts";
 
 const now = () => new Date().toISOString();
@@ -418,9 +419,10 @@ export class Store {
    * sit right above it), a new field on a card
    * goes after that card's last block, and a card taken out of the cast
    * loses its blocks. A chat from before notes gets them just before the
-   * history.
+   * history. What's left on their timers is counted over `history` (the
+   * chat's messages, unless a reply is being written again).
    */
-  blocks(chatId: string): PromptBlock[] {
+  blocks(chatId: string, history?: { seq: number; role: string }[]): PromptBlock[] {
     const chat = this.chat(chatId);
     this.db.transaction(() => this.syncBlocks(chat))();
     const settings = this.settings();
@@ -435,6 +437,12 @@ export class Store {
     const blocks = rows.map((r) => toBlock(r, settings.mainPrompt, offstage));
     const memories = blocks.find((b) => b.kind === "memories");
     if (memories) memories.content = this.memoriesNow(chat);
+    if (blocks.some((b) => b.timer !== null)) {
+      const messages = history ?? (this.db.query("SELECT seq, role FROM messages WHERE chat_id = ?").all(chatId) as { seq: number; role: string }[]);
+      blocks.forEach((b, i) => {
+        if (b.timer !== null) b.left = Math.max(0, b.timer - repliesAfter(messages, rows[i]!.timer_from as number));
+      });
+    }
     return blocks;
   }
 
@@ -524,9 +532,10 @@ export class Store {
   /**
    * Change a block. Its text is its source's: editing a card field's block
    * edits the card, and the main prompt's edits the main prompt in
-   * settings, shared by every chat.
+   * settings, shared by every chat. New words in a block whose timer has
+   * run out start it over (unless `restart` is false).
    */
-  updateBlock(id: string, raw: Row): PromptBlock {
+  updateBlock(id: string, raw: Row, { restart = true } = {}): PromptBlock {
     const block = this.block(id);
     this.db.transaction(() => {
       if (raw.content !== undefined) {
@@ -538,6 +547,12 @@ export class Store {
         } else if (block.kind === "main") this.updateSettings({ mainPrompt: raw.content });
         else if (block.kind === "memories") throw new ValidationError("What comes to mind is written from the chat's bookmarked memories. Change them in the scene menu.");
         else throw new ValidationError("The chat history's text is the chat itself.");
+        if (restart && ranOut(block) && raw.content !== block.content) this.startTimer(id, block.timer);
+      }
+      if (raw.timer !== undefined) {
+        const length = checkTimer(raw.timer);
+        if (length !== null && !canBeTimed(block)) throw new ValidationError(`Only ${NOW_NOTE} and a chat's own text blocks can have a timer.`);
+        this.startTimer(id, length);
       }
       if (raw.title !== undefined) {
         if (block.kind !== "text") throw new ValidationError(block.kind === "note" ? "A chat note keeps its name." : block.kind === "memories" ? "What comes to mind keeps its name." : "Only your own blocks can be renamed here.");
@@ -575,6 +590,45 @@ export class Store {
     if (block.kind === "memories") throw new ValidationError("Every chat keeps What comes to mind. Switch it off instead; with no memories on, it sends nothing.");
     if (block.kind !== "text") throw new ValidationError("Only your own blocks can be deleted. Switch this one off instead.");
     this.db.query("DELETE FROM prompt_blocks WHERE id = ?").run(id);
+  }
+
+  /** A block's timer as it's kept, or null when it's sent every time. */
+  timer(id: string): Timer | null {
+    const row = this.db.query("SELECT timer, timer_from FROM prompt_blocks WHERE id = ?").get(id) as { timer: number | null; timer_from: number | null } | null;
+    return row?.timer ? { length: row.timer, from: row.timer_from ?? 0 } : null;
+  }
+
+  setTimer(id: string, timer: Timer | null): void {
+    this.db.query("UPDATE prompt_blocks SET timer = ?, timer_from = ? WHERE id = ?").run(timer?.length ?? null, timer?.from ?? null, id);
+  }
+
+  /** Time a block from the chat's latest message on. */
+  private startTimer(id: string, length: number | null): void {
+    const row = this.db.query("SELECT COALESCE(MAX(m.seq), 0) AS n FROM prompt_blocks b LEFT JOIN messages m ON m.chat_id = b.chat_id WHERE b.id = ?").get(id) as { n: number };
+    this.setTimer(id, length === null ? null : { length, from: row.n });
+  }
+
+  /**
+   * A reply was saved, written from `sent` (the chat's blocks and timers as
+   * they were when it was asked for). Mostly timers need nothing here. But
+   * a block timed since the reply being rerolled was used up by the new
+   * try; and one timed, or reworded on its last reply, while this one was
+   * being written hasn't been sent yet, so it counts from here.
+   */
+  settleTimers(reply: Message, sent: { block: PromptBlock; timer: Timer | null }[]): void {
+    for (const b of this.blocks(reply.chatId)) {
+      const now = this.timer(b.id);
+      if (!now) continue;
+      const was = sent.find((s) => s.block.id === b.id);
+      const retimed = now.length !== was?.timer?.length || now.from !== was.timer.from;
+      if (retimed || (b.content !== was.block.content && was.block.left === 1)) this.setTimer(b.id, { ...now, from: reply.seq });
+      else if (now.from >= reply.seq) this.setTimer(b.id, { ...now, from: reply.seq - 1 });
+    }
+  }
+
+  /** After messages went: a timer set at one of them counts from the last one left. */
+  private pullTimersBack(chatId: string): void {
+    this.db.query("UPDATE prompt_blocks SET timer_from = MIN(timer_from, (SELECT COALESCE(MAX(seq), 0) FROM messages WHERE chat_id = ?1)) WHERE chat_id = ?1 AND timer IS NOT NULL").run(chatId);
   }
 
   /** Put a chat's blocks in this order. `ids` must be every block, once. */
@@ -665,9 +719,10 @@ export class Store {
   /** The chat's notes and who's offstage, as they are now. */
   private storyNow(chatId: string): StoryState {
     this.blocks(chatId); // makes sure every note exists, so each is saved
-    const notes = this.db.query("SELECT title, content FROM prompt_blocks WHERE chat_id = ? AND kind = 'note'").all(chatId) as { title: string; content: string }[];
+    const notes = this.db.query("SELECT id, title, content FROM prompt_blocks WHERE chat_id = ? AND kind = 'note'").all(chatId) as { id: string; title: string; content: string }[];
+    const timers = Object.fromEntries(notes.flatMap((n) => [this.timer(n.id)].flatMap((t) => (t ? [[n.title, t]] : []))));
     const chat = this.chat(chatId);
-    return { notes: Object.fromEntries(notes.map((n) => [n.title, n.content])), offstage: chat.offstage, summary: { through: chat.summary.through, hash: chat.summary.hash } };
+    return { notes: Object.fromEntries(notes.map((n) => [n.title, n.content])), offstage: chat.offstage, summary: { through: chat.summary.through, hash: chat.summary.hash }, ...(Object.keys(timers).length ? { timers } : {}) };
   }
 
   /** The story saved at a message, or null (it's the latest, or from before stories were saved). */
@@ -677,7 +732,7 @@ export class Store {
     try {
       const parsed = JSON.parse(row.story) as StoryState;
       const summary = parsed.summary && Number.isInteger(parsed.summary.through) ? { through: parsed.summary.through, hash: String(parsed.summary.hash ?? "") } : undefined;
-      return { notes: parsed.notes ?? {}, offstage: Array.isArray(parsed.offstage) ? parsed.offstage : [], ...(summary ? { summary } : {}) };
+      return { notes: parsed.notes ?? {}, offstage: Array.isArray(parsed.offstage) ? parsed.offstage : [], ...(summary ? { summary } : {}), ...(parsed.timers ? { timers: parsed.timers } : {}) };
     } catch {
       return null;
     }
@@ -686,8 +741,8 @@ export class Store {
   /** Put a chat's notes and cast switches back to a saved story (cast members no longer in the cast are skipped). */
   private restoreStory(chatId: string, story: StoryState): void {
     this.blocks(chatId); // makes sure both notes exist
-    const update = this.db.query("UPDATE prompt_blocks SET content = ? WHERE chat_id = ? AND kind = 'note' AND title = ?");
-    for (const [title, content] of Object.entries(story.notes)) update.run(content, chatId, title);
+    const update = this.db.query("UPDATE prompt_blocks SET content = ?, timer = ?, timer_from = ? WHERE chat_id = ? AND kind = 'note' AND title = ?");
+    for (const [title, content] of Object.entries(story.notes)) update.run(content, story.timers?.[title]?.length ?? null, story.timers?.[title]?.from ?? null, chatId, title);
     const cast = this.chat(chatId).cast;
     this.setOffstage(chatId, story.offstage.filter((id) => cast.includes(id)));
     if (story.summary) this.db.query("UPDATE chats SET summary_through = ?, summary_hash = ? WHERE id = ?").run(story.summary.through, story.summary.hash, chatId);
@@ -919,8 +974,8 @@ export class Store {
         .run(id, name, at, at, from.summary.through, from.summary.hash, from.summary.keep, from.summary.auto ? 1 : 0, chatId, seq);
       this.db.query("INSERT INTO chat_cast (chat_id, card_id, position, onstage) SELECT ?, card_id, position, onstage FROM chat_cast WHERE chat_id = ?").run(id, chatId);
       const blocks = this.db.query("SELECT * FROM prompt_blocks WHERE chat_id = ? ORDER BY position").all(chatId) as Row[];
-      const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-      for (const b of blocks) insertBlock.run(newId(), id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, b.title as string, b.content as string, b.role as string, b.enabled as number, (b.depth as number | null) ?? null, b.position as number, (b.nudge as number) ?? 0);
+      const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge, timer, timer_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const b of blocks) insertBlock.run(newId(), id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, b.title as string, b.content as string, b.role as string, b.enabled as number, (b.depth as number | null) ?? null, b.position as number, (b.nudge as number) ?? 0, (b.timer as number | null) ?? null, (b.timer_from as number | null) ?? null);
       this.db.query("INSERT INTO macro_vars (scope, key, value) SELECT ?, key, value FROM macro_vars WHERE scope = ?").run(id, chatId);
       // The kept texts from before each tightening, so the branch can undo them too.
       const tightenings = this.db.query("SELECT label, before, after, created_at FROM prompt_history WHERE target = ? ORDER BY rowid").all(`tighten:${chatId}`) as { label: string; before: string; after: string; created_at: string }[];
@@ -943,6 +998,7 @@ export class Store {
       // Copied as they are now; then, if they were saved at that message, as they stood there.
       const story = this.storyAt(messageId);
       if (story) this.restoreStory(id, story);
+      this.pullTimersBack(id);
       this.dropSummaryPast(id, seq);
     })();
     return this.chat(id);
@@ -971,6 +1027,7 @@ export class Store {
       // Memories of what's gone go too.
       this.db.query("DELETE FROM memories WHERE chat_id = ? AND seq > ?").run(chatId, seq);
       if (story && removed) this.restoreStory(chatId, story);
+      this.pullTimersBack(chatId);
       this.dropSummaryPast(chatId, seq);
       // It's the latest again: its story is the chat's own notes from here on.
       this.db.query("UPDATE messages SET story = NULL WHERE id = ?").run(messageId);
@@ -984,6 +1041,7 @@ export class Store {
     this.db.transaction(() => {
       this.db.query("DELETE FROM messages WHERE id = ?").run(id);
       this.db.query("DELETE FROM memories WHERE chat_id = ? AND seq = ?").run(m.chatId, m.seq);
+      this.pullTimersBack(m.chatId);
       // A summary reaching past the last message would cover the next one written: it reaches to the last one left (and is marked to check).
       const last = (this.db.query("SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE chat_id = ?").get(m.chatId) as { n: number }).n;
       this.db.query("UPDATE chats SET summary_through = ? WHERE id = ? AND summary_through > ?").run(last, m.chatId, last);
@@ -1068,7 +1126,14 @@ function toBlock(r: Row, mainPrompt: string, offstage: Set<string>): PromptBlock
     position: r.position as number,
     offstage: kind === "field" && offstage.has(r.card_id as string),
     nudge: kind === "text" && r.nudge === 1,
+    timer: (r.timer as number | null) ?? null,
+    left: null, // counted in Store.blocks
   };
+}
+
+/** Whether a block can have a turn timer: a chat's own text, and the note that says where the story stands. */
+function canBeTimed(b: PromptBlock): boolean {
+  return b.kind === "text" || (b.kind === "note" && b.title === NOW_NOTE);
 }
 
 function toMemory(r: Row, message: Row | undefined): Memory {

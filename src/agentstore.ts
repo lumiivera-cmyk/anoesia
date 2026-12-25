@@ -200,6 +200,13 @@ export class AgentStore {
     return (this.db.query("SELECT * FROM agent_edits ORDER BY created_at, rowid").all() as Row[]).map(toEdit);
   }
 
+  /** These changes in the order they were made (two can share a time). */
+  inOrder(edits: AgentEdit[]): AgentEdit[] {
+    const row = this.db.query("SELECT rowid AS n FROM agent_edits WHERE id = ?");
+    const at = new Map(edits.map((e) => [e.id, (row.get(e.id) as { n: number }).n]));
+    return [...edits].sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  }
+
   edit(id: string): AgentEdit {
     const row = this.db.query("SELECT * FROM agent_edits WHERE id = ?").get(id) as Row | null;
     if (!row) throw new NotFoundError("change");

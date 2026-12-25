@@ -23,7 +23,8 @@ import { PHOTO_TYPES, Store } from "./store.ts";
 import { PromptHistory } from "./history.ts";
 import { exportFileName, exportStory } from "./export.ts";
 import { Providers, VERTEX_REGIONS } from "./providers.ts";
-import type { AgentEdit, Chat, ChatMessage, Message, ProviderId } from "./types.ts";
+import type { Timer } from "./turns.ts";
+import type { AgentEdit, Chat, ChatMessage, Message, PromptBlock, ProviderId } from "./types.ts";
 
 export interface App {
   fetch: (request: Request) => Promise<Response>;
@@ -117,9 +118,9 @@ export function createApp(config: Config): App {
     live.finished = (async () => {
       let outcome: { error?: string } = {};
       try {
-        const reply = await generate(chatId, live, history);
-        if (last) store.addSwipe(last.id, reply.content, reply.profileId, reply.model, reply.reasoning);
-        else store.addMessage({ chatId, role: "assistant", author: "narrator", ...reply });
+        const { sent, ...reply } = await generate(chatId, live, history);
+        const saved = last ? store.addSwipe(last.id, reply.content, reply.profileId, reply.model, reply.reasoning) : store.addMessage({ chatId, role: "assistant", author: "narrator", ...reply });
+        store.settleTimers(saved, sent);
         foldSoon(chatId);
       } catch (error) {
         if (!(error instanceof ApiError || error instanceof ValidationError || error instanceof CancelledError)) console.error(error);
@@ -171,13 +172,15 @@ export function createApp(config: Config): App {
   /**
    * Ask the RP profile for the next reply in a chat, from `history` (default:
    * its messages as they are now), streamed into `live`. Stopped partway, it
-   * keeps what was written (if anything was).
+   * keeps what was written (if anything was). `sent` is the chat's blocks
+   * and their timers as the prompt was built from them.
    */
-  async function generate(chatId: string, live: Live, history?: Message[]): Promise<{ content: string; reasoning: string; profileId: string; model: string }> {
+  async function generate(chatId: string, live: Live, history?: Message[]): Promise<{ content: string; reasoning: string; profileId: string; model: string; sent: { block: PromptBlock; timer: Timer | null }[] }> {
     const settings = store.settings();
     if (!settings.rpProfileId) throw new ValidationError("Pick a connection profile first (Settings → Connections).");
     const profile = store.profile(settings.rpProfileId);
     if (!profile.model) throw new ValidationError(`The profile "${profile.name}" has no model yet.`);
+    const sent = store.blocks(chatId, history).map((block) => ({ block, timer: store.timer(block.id) }));
     const prompt = buildPrompt(chatId, history);
     let content: string;
     let reasoning: string;
@@ -215,7 +218,7 @@ export function createApp(config: Config): App {
     // The prompt was really sent: keep what its macros did to the variables.
     store.saveVars(chatId, prompt.vars);
     store.saveVars("global", prompt.globals);
-    return { content, reasoning, profileId: profile.id, model };
+    return { content, reasoning, profileId: profile.id, model, sent };
   }
 
   /** Tell everyone watching a reply what's new: the added words, or the whole reply when it changed shape (a `<think>` tag closed). */
@@ -317,7 +320,7 @@ export function createApp(config: Config): App {
 
   /** A chat's prompt as it would be sent now, from its blocks (or from `history` in place of its messages). */
   function buildPrompt(chatId: string, history?: Message[]) {
-    const blocks = store.blocks(chatId);
+    const blocks = store.blocks(chatId, history);
     const cards = new Map(store.cards().map((c) => [c.id, c]));
     const summaryThrough = store.chat(chatId).summary.through;
     return assemblePrompt({ blocks, cards, messages: history ?? store.messages(chatId), summaryThrough, vars: store.vars(chatId), globals: store.vars("global") });

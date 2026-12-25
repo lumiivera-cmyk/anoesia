@@ -18,6 +18,9 @@
  * adds your own or a ready-made one. Notes and nudges are blocks on the
  * prompts page too: same text, two ways in.
  *
+ * "Right now" and each nudge can be sent for a number of replies and then
+ * stop by itself (js/timer.js): the next reply only, for a staged beat.
+ *
  * "Story so far" is the note that stands in for older messages
  * (src/summary.ts). Under it: how far it reaches, how many of the latest
  * messages go word for word, whether it folds on its own, fold now, and
@@ -34,6 +37,7 @@
 import { $, api, attempt, cardById, escapeHtml, fitText, gem, listNames, state } from "./core.js";
 import { icon } from "./icons.js";
 import { confirmDialog, openOverlay, place } from "./overlay.js";
+import { canBeTimed, ranOut, timerAsked, timerHtml } from "./timer.js";
 
 /** What each note is for, shown in it while it's empty. */
 const NOTE_HINTS = {
@@ -248,17 +252,17 @@ function render() {
     .map((n) => {
       const hint = NOTE_HINTS[n.title] ?? "this chat only";
       return `<li class="sc-note"><span class="sc-note-head"><label class="sc-n" for="sc-${n.id}">${escapeHtml(n.title)}${n.enabled ? "" : ' <span class="chip-you">· switched off</span>'}</label>${saved(n.id)}</span>
-        <textarea class="sunk" id="sc-${n.id}" data-text="${n.id}:content" rows="2" placeholder="${escapeHtml(hint)} · empty isn't sent">${escapeHtml(value(n, "content"))}</textarea>${n.title === SUMMARY ? summaryHtml(n) : ""}</li>`;
+        <textarea class="sunk" id="sc-${n.id}" data-text="${n.id}:content" rows="2" placeholder="${escapeHtml(hint)} · empty isn't sent">${escapeHtml(value(n, "content"))}</textarea>${n.title === SUMMARY ? summaryHtml(n) : ""}${canBeTimed(n) ? timerHtml(n, n.title) : ""}</li>`;
     })
     .join("");
   const nudgeRows = nudges()
     .map((n) => {
       const title = value(n, "title");
-      return `<li class="sc-note sc-nudge${n.enabled ? "" : " is-off"}"><span class="sc-note-head">
+      return `<li class="sc-note sc-nudge${n.enabled && !ranOut(n) ? "" : " is-off"}"><span class="sc-note-head">
           <input class="sc-title" id="sc-t-${n.id}" data-text="${n.id}:title" value="${escapeHtml(title)}" aria-label="Nudge name" maxlength="200" />${saved(n.id)}
           <button type="button" class="ghost press ib sc-del" data-remove="${n.id}" aria-label="Remove ${escapeHtml(title)}" title="Remove">${icon.trash(18)}</button>
           <button type="button" role="switch" class="switch" aria-checked="${n.enabled}" aria-label="${escapeHtml(title)} on" data-enable="${n.id}"><span class="knob"></span></button></span>
-        <textarea class="sunk" id="sc-${n.id}" data-text="${n.id}:content" rows="2" aria-label="${escapeHtml(title)} text" placeholder="what the narrator should keep in mind next · empty isn't sent">${escapeHtml(value(n, "content"))}</textarea>${whereLine(n)}</li>`;
+        <textarea class="sunk" id="sc-${n.id}" data-text="${n.id}:content" rows="2" aria-label="${escapeHtml(title)} text" placeholder="what the narrator should keep in mind next · empty isn't sent">${escapeHtml(value(n, "content"))}</textarea>${timerHtml(n, title)}${whereLine(n)}</li>`;
     })
     .join("");
   const memoryRows = memories.map((m) => memoryHtml(m, value)).join("");
@@ -319,7 +323,39 @@ function redraw(selector) {
   if (selector) menu().querySelector(selector)?.focus();
 }
 
+/** A block as the server has it now, its timer redrawn alone, so nothing being typed is touched. */
+function takeTimer(fresh) {
+  blocks = blocks.map((b) => (b.id === fresh.id ? { ...b, timer: fresh.timer, left: fresh.left } : b));
+  const el = menu().querySelector(`[data-timer-of="${CSS.escape(fresh.id)}"]`);
+  const block = blocks.find((b) => b.id === fresh.id);
+  if (!el || !block) return;
+  el.outerHTML = timerHtml(block, block.title);
+  menu().querySelector(`[data-timer-of="${CSS.escape(fresh.id)}"]`).closest(".sc-nudge")?.classList.toggle("is-off", !block.enabled || ranOut(block));
+}
+
+async function onTimer(e) {
+  const asked = timerAsked(e, blocks);
+  if (!asked) return false;
+  const done = await attempt(() => api("PATCH", `/api/blocks/${asked.id}`, { timer: asked.timer }));
+  takeTimer(done ?? blocks.find((b) => b.id === asked.id));
+  menu().querySelector(`[data-timer="${CSS.escape(asked.id)}"]`)?.focus();
+  return true;
+}
+
+/** A reply was saved while the menu is open: the timers moved on. */
+async function refreshTimers() {
+  if (!menu().open) return;
+  const chatId = state.chatId;
+  const all = await api("GET", `/api/chats/${chatId}/blocks`).catch(() => null);
+  if (!all || !menu().open || state.chatId !== chatId) return;
+  for (const b of all) {
+    const old = blocks.find((x) => x.id === b.id);
+    if (old && (old.timer !== b.timer || old.left !== b.left)) takeTimer(b);
+  }
+}
+
 async function onClick(e) {
+  if (await onTimer(e)) return;
   if (await onSummary(e)) return;
   if (await onMemory(e)) return;
   const sw = e.target.closest("[data-stage]");
@@ -444,6 +480,7 @@ async function save(key, text) {
     const done = await attempt(() => api("PATCH", `/api/blocks/${id}`, { [field]: value }));
     if (!done) return showSaved(key, "not saved");
     blocks = blocks.map((b) => (b.id === id ? { ...b, [field]: done[field] } : b));
+    if (block.left !== done.left) takeTimer(done); // new words start a timer that had run out again
     showSaved(key, "saved");
   })();
   inflight.set(key, run);
@@ -464,6 +501,8 @@ export function wireScene() {
   $("open-scene").insertAdjacentHTML("afterbegin", icon.text(18));
   menu().addEventListener("click", onClick);
   menu().addEventListener("input", onInput);
+  menu().addEventListener("change", onTimer);
+  document.addEventListener("anoesia:reply-done", refreshTimers);
   menu().addEventListener("focusout", (e) => {
     const box = e.target.closest?.("[data-text]");
     if (box && timers.has(box.dataset.text)) void save(box.dataset.text, box.value);
