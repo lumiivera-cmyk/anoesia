@@ -588,6 +588,15 @@ export function createApp(config: Config): App {
         return json({ ok: true });
       }
     }
+    // Bookmarked memories (src/memories.ts): passages a character holds, sent through "What comes to mind".
+    if ((p = m("/api/chats/:id/memories"))) {
+      if (method === "GET") return json(store.memories(p[0]!));
+      if (method === "POST") return json(store.addMemory(p[0]!, await body()));
+    }
+    if ((p = m("/api/memories/:id"))) {
+      if (method === "PATCH") return json(store.updateMemory(p[0]!, await body()));
+      if (method === "DELETE") return (store.deleteMemory(p[0]!), json({ ok: true }));
+    }
     // The story export: this chat's whole story (it and its branches) as one JSON file (src/export.ts).
     if ((p = m("/api/chats/:id/export")) && method === "GET") {
       const chat = store.chat(p[0]!);

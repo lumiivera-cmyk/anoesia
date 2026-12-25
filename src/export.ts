@@ -27,6 +27,7 @@ const README = [
   "tree: every chat in the story, its parent and the message it branched at. 'inferred' means the app didn't record the link (branches made before exports existed) and it was worked out from the messages they share.",
   "chats[].messages: in order. 'seq' is the message's place (gaps are deleted messages). 'shown' is the version on screen; 'versions' holds every version with the reasoning behind it, if the model gave any. A branch's messages start after 'sharedWithParent.throughSeq': the ones before are its parent's, listed there.",
   "chats[].storyTimeline: the chat's notes (Right now, Who knows what, Story so far), who was offstage and how far the summary reached, as they stood when each message was the latest. Only what changed since the entry before is listed; the first entry lists everything. Messages from before the app saved this have no entry. chats[].notes is how they stand now.",
+  "chats[].memories: bookmarked memories, a passage of a message (seq, the version shown when it was bookmarked, its words) held by cast members, with a line in their voice about why it mattered. 'recall' is off, on (the line goes into the prompt's What comes to mind) or full (the line and the passage). 'intact' is false when the message no longer says it word for word. A branch has its own copy of the memories from before it branched.",
   "chats[].rewound: messages a rewind cut from that chat, oldest rewind first. They are out of the chat and the prompt, kept only for this.",
   "chats[].prompt: the chat's prompt blocks in order (enabled, role, depth: null means in its place, N means N messages from the end). Card fields' text is in cards[].",
   "promptHistory: your own edits to this story's blocks, notes, block order and cast, and to the main prompt and the cast's card fields while this story was the one being played (from its first message until another story's next message after its last), oldest first. Logged only since exports existed. The agent's edits are under agent.sessions[].edits.",
@@ -171,11 +172,12 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
         depth: b.depth,
         ...(b.nudge ? { nudge: true } : {}),
         ...(b.kind === "field" ? { cardId: b.cardId, fieldId: b.fieldId, offstage: b.offstage } : {}),
-        ...(b.kind === "text" ? { content: b.content } : {}),
+        ...(b.kind === "text" || b.kind === "memories" ? { content: b.content } : {}),
       })),
       macroVars: store.vars(t.id),
       messageCount: messages.get(t.id)!.length,
       messages: rawMessages.get(t.id)!.filter((r) => Number(r.seq) > through).map(rowMessage),
+      memories: store.memories(t.id).map((mem) => ({ seq: mem.seq, version: mem.version, holders: mem.holders.map(cardName), why: mem.why, recall: mem.recall, quote: mem.quote, intact: mem.intact, createdAt: mem.createdAt, updatedAt: mem.updatedAt })),
       storyTimeline: timeline(rawMessages.get(t.id)!.filter((r) => Number(r.seq) > through), cardName),
       rewound,
     };
@@ -191,6 +193,7 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
   const messageChat = new Map<string, string>();
   for (const [id, rows] of rawMessages) for (const r of rows) messageChat.set(r.id as string, id);
   for (const id of ids) for (const r of store.db.query("SELECT messages FROM rewound WHERE chat_id = ?").all(id) as Row[]) for (const m of JSON.parse(r.messages as string) as Row[]) messageChat.set(m.id as string, id);
+  const memoryChat = new Map((store.db.query("SELECT id, chat_id FROM memories").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
   const blockChat = new Map((store.db.query("SELECT id, chat_id FROM prompt_blocks").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
   const touchesStory = (e: { target: string; path: string; createdAt: string }) => {
     const [kind, id = ""] = e.target.split(":");
@@ -198,6 +201,7 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
     if (kind === "message") return ids.has(messageChat.get(id) ?? "");
     if (kind === "block") return ids.has(blockChat.get(id) ?? "") || [...ids].some((c) => e.path.includes(c));
     if (kind === "cast" || kind === "layout") return ids.has(id);
+    if (kind === "memory") return ids.has(memoryChat.get(id) ?? "");
     if (kind === "file") return [...ids].some((c) => rest.startsWith(`chats/${c}/`));
     if (kind === "field") return (fieldIds.has(id) || cards.some((c) => e.path.startsWith(`cards/${c.name}/`))) && during(e.createdAt);
     if (kind === "main") return during(e.createdAt);

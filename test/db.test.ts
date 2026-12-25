@@ -172,3 +172,20 @@ test("a database at 12 gets what the story export needs (13): no branch links, n
   expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
   db.close();
 });
+
+test("a database at 13 gets bookmarked memories (14): their table, and blocks that can be What comes to mind, keeping its blocks", () => {
+  const file = path();
+  const old = openDatabase(file);
+  old.exec(`
+    INSERT INTO chats (id, name, created_at, updated_at) VALUES ('c', 'Old', 'x', 'x');
+    INSERT INTO prompt_blocks (id, chat_id, kind, title, content, role, depth, position, nudge) VALUES ('n', 'c', 'text', 'Pace', 'Short.', 'user', 0, 1, 1);
+    DROP TABLE memories; PRAGMA user_version = 13;
+  `);
+  old.close();
+  const db = openDatabase(file);
+  expect(tables(db)).toContain("memories");
+  expect(db.query("SELECT id, title, content, nudge FROM prompt_blocks").all()).toEqual([{ id: "n", title: "Pace", content: "Short.", nudge: 1 }]);
+  db.exec("INSERT INTO prompt_blocks (id, chat_id, kind, title, position) VALUES ('m', 'c', 'memories', 'What comes to mind', 2)");
+  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
+  db.close();
+});
