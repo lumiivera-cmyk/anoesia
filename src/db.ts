@@ -274,6 +274,47 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX prompt_history_time ON prompt_history(created_at);
   `,
+
+  // 14: bookmarked memories (src/memories.ts). A passage of a message that
+  // a character holds, with a line in their voice about why it mattered,
+  // and how it comes back. Blocks gain the 'memories' kind, "What comes to
+  // mind", where they go into the prompt; SQLite can't change a CHECK, so
+  // the blocks table is rebuilt again (nothing points at it).
+  `
+  CREATE TABLE IF NOT EXISTS memories (
+    id         TEXT PRIMARY KEY,
+    chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,                 -- the message it's from
+    version    INTEGER NOT NULL DEFAULT 0,       -- which version of it was shown
+    quote      TEXT NOT NULL,                    -- the passage, word for word
+    holders    TEXT NOT NULL DEFAULT '[]',       -- JSON: card ids
+    why        TEXT NOT NULL DEFAULT '',
+    recall     TEXT NOT NULL DEFAULT 'on' CHECK (recall IN ('off', 'on', 'full')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS memories_chat ON memories(chat_id, seq);
+
+  CREATE TABLE prompt_blocks_v14 (
+    id       TEXT PRIMARY KEY,
+    chat_id  TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    kind     TEXT NOT NULL CHECK (kind IN ('main', 'text', 'field', 'history', 'note', 'memories')),
+    card_id  TEXT REFERENCES cards(id) ON DELETE CASCADE,
+    field_id TEXT REFERENCES card_fields(id) ON DELETE CASCADE,
+    title    TEXT NOT NULL DEFAULT '',
+    content  TEXT NOT NULL DEFAULT '',
+    role     TEXT NOT NULL DEFAULT 'system' CHECK (role IN ('system', 'user', 'assistant')),
+    enabled  INTEGER NOT NULL DEFAULT 1,
+    depth    INTEGER,
+    position INTEGER NOT NULL,
+    nudge    INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO prompt_blocks_v14 (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge)
+    SELECT id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge FROM prompt_blocks;
+  DROP TABLE prompt_blocks;
+  ALTER TABLE prompt_blocks_v14 RENAME TO prompt_blocks;
+  CREATE INDEX prompt_blocks_chat ON prompt_blocks(chat_id, position);
+  `,
 ];
 
 /** Open (or create) the database at `path` and bring its layout up to date. */

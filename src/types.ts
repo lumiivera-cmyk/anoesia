@@ -184,9 +184,42 @@ export interface Background {
 /**
  * What a prompt block is. `note` is one of the chat's own notes ("Right
  * now", "Who knows what"): every chat has both, they can't be renamed or
- * deleted, and an empty one sends nothing.
+ * deleted, and an empty one sends nothing. `memories` is "What comes to
+ * mind": its text is written from the chat's bookmarked memories
+ * (src/memories.ts), so it's placed and switched like any block but not
+ * typed in.
  */
-export type BlockKind = "main" | "text" | "field" | "history" | "note";
+export type BlockKind = "main" | "text" | "field" | "history" | "note" | "memories";
+
+/** How a bookmarked memory comes back: not at all, its line, or its line and the moment word for word. */
+export type Recall = "off" | "on" | "full";
+
+/**
+ * A bookmarked memory: a passage of a message that a character holds, and
+ * a line in their voice about why it mattered. The passage is the
+ * message's own words, kept as they were when it was bookmarked.
+ */
+export interface Memory {
+  id: string;
+  chatId: string;
+  /** The message it's from (its seq: branches keep it, rewinding past it removes the memory). */
+  seq: number;
+  /** Which version of that message was shown (0 is the first). */
+  version: number;
+  /** The message's id in this chat, or null if it's gone. */
+  messageId: string | null;
+  /** The passage, word for word from that version. */
+  quote: string;
+  /** Whether that version still says it word for word (false after an edit took it out). */
+  intact: boolean;
+  /** Who holds it: card ids from the chat's cast. */
+  holders: string[];
+  /** Why it mattered, in the holder's voice ("" until written). */
+  why: string;
+  recall: Recall;
+  createdAt: string;
+  updatedAt: string;
+}
 
 /** One block on a chat's prompts page. */
 export interface PromptBlock {
