@@ -165,7 +165,7 @@ function renderMessages(scrollToEnd) {
 /** The line under the last message the story so far covers. */
 function foldLineHtml() {
   const n = state.summary.covered;
-  return `<div class="fold-line" title="The ${n} messages above reach the narrator through the Story so far note"><span class="meta">above: told by <button type="button" class="linkish press" data-open-scene>Story so far</button>, not sent word for word${state.summary.stale ? " · check it" : ""}</span></div>`;
+  return `<div class="fold-line" title="The ${n} messages above reach the narrator through the Story so far note"><span class="meta">above: told by <button type="button" class="linkish press" data-open-scene>Story so far</button>, not sent word for word${state.summary.stale ? " · check it" : state.summary.long ? " · getting long" : ""}</span></div>`;
 }
 
 // ------------------------------------------------------------ the live reply

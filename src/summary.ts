@@ -11,11 +11,15 @@
  * out, so a chat with no summary sends what it always did.
  *
  * Folding writes the next part of the note: the model reads the note so far
- * and the next messages, and writes those messages as finished beats, which
- * are added to the end of the note (what you wrote in it stays as it is).
- * The chat keeps its last `keep` messages word for word, and folds on its
- * own (`auto`) once FOLD_BATCH messages are waiting past them, so the
- * prompt's start doesn't change every turn.
+ * and the next messages, and writes what they changed, which is added to
+ * the end of the note (what you wrote in it stays as it is). The chat keeps
+ * its last `keep` messages word for word, and folds on its own (`auto`)
+ * once FOLD_BATCH messages are waiting past them, so the prompt's start
+ * doesn't change every turn.
+ *
+ * Tightening rewrites the whole note shorter, once it's long and only when
+ * asked, since it rewrites your own words too. The text before it is kept
+ * (in prompt_history, see Store.tighten), so it can be undone.
  *
  * The reach is saved with the chat's notes at each message, so rewinding
  * and branching take the summary back to how it stood there. A fingerprint
@@ -80,27 +84,111 @@ export function nextFold(chat: Chat, messages: Message[]): Message[] {
   return end > start ? messages.slice(start, Math.min(end, start + FOLD_CHUNK)) : [];
 }
 
+/** What both requests below ask of the text itself: how to record events, feelings and choices. */
+const HOW_TO_WRITE = `Keep:
+- What can't be taken back: decisions, reveals, promises, injuries, losses, who learned what and from whom.
+- Where people and things ended up, when it matters to later scenes: moves, travel, plans, deadlines, who has what.
+- What is still raw or unfinished between people, and why.
+
+Feelings and relationships: record what was said and done, and what each person still carries. Never rule that a feeling, a conflict or trust between people is settled, resolved, closed, healed or behind them. The narrator reads that as an order to drop it. Not "Hana and Bo made up; the matter is settled", but "Bo apologised for missing the show and Hana accepted it, though she still checks whether he means to come." If the story says nothing is left over, just say what happened and stop. A plain event can be over: a bill paid, a door repaired, a trip finished.
+
+Choices are choices, not rules. Say who chose what and why ("Ada kept the letter from Cy because she feared he'd quit"), never as an instruction to follow ("don't mention the letter to Cy").
+
+Leave out the step-by-step of ordinary time together: meals, drinks, clothes, props, shows watched, jokes, who sat where. Keep one of those only if something turned on it. Never quote dialogue at length.`;
+
 export const FOLD_INSTRUCTIONS = `You keep the "Story so far" for a long roleplay. It stands in for older messages that are no longer sent, so the narrator writes the next scenes from it.
 
-Write what happens in the new messages as finished beats, in the past tense, in a few short paragraphs or lines grouped by scene. For each scene say where it was, who was there, and what changed: decisions, reveals, promises, injuries, who learned what.
+Write what the new messages change, in the past tense, in short paragraphs grouped by scene: where it was, who was there, and what is different afterwards. A quiet scene gets one sentence, however long it ran.
 
-Close out what is closed. When a conflict, secret or tension was resolved, say so plainly and say how things stand now ("Zoey and Mira met Fae and accepted her; the matter is settled"). Only call something open if it is still open at the end of these messages.
+${HOW_TO_WRITE}
 
-Leave out passing details, objects and turns of phrase that don't matter later. Never quote dialogue at length. Don't add anything that isn't in the messages, and don't repeat what the summary so far already says.
+The summary so far is there so you know what is already told. Don't repeat it, and don't copy its style where it breaks these rules. Don't add anything that isn't in the messages.
 
 Answer with only the new part of the summary.`;
 
-/** The request that folds `batch` into a summary that so far reads `summary`. */
-export function foldMessages(input: { summary: string; batch: Message[]; userName: string; cast: string[] }): ChatMessage[] {
-  const lines = input.batch.map((m) => `${m.role === "user" ? input.userName : "Narrator"}: ${shortenVisuals(m.content).trim()}`).join("\n\n");
-  const who = input.cast.length ? `\n\nThe user plays ${input.userName}. The cast: ${input.cast.join(", ")}.` : `\n\nThe user plays ${input.userName}.`;
+export const TIGHTEN_INSTRUCTIONS = `You keep the "Story so far" for a long roleplay. It stands in for older messages that are no longer sent, so the narrator writes the next scenes from it. It has grown long. Rewrite the whole of it, shorter.
+
+Save the space by merging repeated points and by cutting play-by-play, not by dropping facts. Keep the order of events and the past tense. The oldest parts matter as much as the newest: give the story's foundations (who people are to each other, where they came from, what they believe or doubt) their full place. A small fact stated once may be the only record of it, so when you aren't sure whether something matters, keep it in a few words.
+
+${HOW_TO_WRITE}
+
+Where the summary itself breaks these rules, put it right from what it says: turn "the matter is settled" into what was said or done. Don't guess at feelings it doesn't mention, and don't add anything that isn't in it.
+
+Answer with only the rewritten summary.`;
+
+/** Who's who, for either request. With no persona card the story's own name for the user's character is used. */
+function whoIsWho(userName: string | null, cast: string[]): string {
+  const user = userName ? `The user plays ${userName}.` : `The user plays the character whose lines are marked "User". Call them by the name the story gives them, never "User" if it gives one.`;
+  return `\n\n${user}${cast.length ? ` The cast: ${cast.join(", ")}.` : ""}`;
+}
+
+/** The request that folds `batch` into a summary that so far reads `summary`. `userName` is null when the chat has no persona card. */
+export function foldMessages(input: { summary: string; batch: Message[]; userName: string | null; cast: string[] }): ChatMessage[] {
+  const lines = input.batch.map((m) => `${m.role === "user" ? (input.userName ?? "User") : "Narrator"}: ${shortenVisuals(m.content).trim()}`).join("\n\n");
+  // Room for about 8 words a message: enough for what changed, too little for a play-by-play.
+  const words = Math.min(400, Math.max(100, input.batch.length * 8));
   return [
-    { role: "system", content: FOLD_INSTRUCTIONS + who },
+    { role: "system", content: FOLD_INSTRUCTIONS + whoIsWho(input.userName, input.cast) },
     {
       role: "user",
-      content: `<summary_so_far>\n${input.summary.trim() || "(nothing yet: these are the first messages)"}\n</summary_so_far>\n\n<new_messages>\n${lines}\n</new_messages>\n\nWrite the next part of the summary, for the new messages only.`,
+      content: `<summary_so_far>\n${input.summary.trim() || "(nothing yet: these are the first messages)"}\n</summary_so_far>\n\n<new_messages>\n${lines}\n</new_messages>\n\nWrite the next part of the summary, for the new messages only. Use at most about ${words} words, and far fewer if little changed.`,
     },
   ];
+}
+
+// ---------------------------------------------------------------- tightening
+
+/** Roughly how many tokens a text is, as the rest of the app counts them. */
+export const tokensOf = (text: string): number => Math.round(text.trim().length / 4);
+
+/** Offer to tighten the note once it's about this many tokens. */
+export const TIGHTEN_OVER = 3000;
+/** Tightening aims for about this many tokens, and never for less than half of what's there. */
+export const TIGHTEN_TO = 2200;
+
+/** The request that rewrites a long summary shorter. */
+export function tightenMessages(input: { summary: string; userName: string | null; cast: string[] }): ChatMessage[] {
+  const target = Math.max(TIGHTEN_TO, Math.round(tokensOf(input.summary) / 2));
+  const words = Math.round((target * 0.75) / 50) * 50;
+  const names = namesIn(input.summary);
+  return [
+    { role: "system", content: TIGHTEN_INSTRUCTIONS + whoIsWho(input.userName, input.cast) },
+    {
+      role: "user",
+      content: `<summary>\n${input.summary.trim()}\n</summary>\n\n${names.length ? `Names in it, each of which should still be there with what makes it matter: ${names.join(", ")}.\n\n` : ""}Rewrite the summary in about ${words} words. Going somewhat over is better than losing a fact.`,
+    },
+  ];
+}
+
+/** Why a rewrite can't be used, or "" if it can: it has to be shorter, but not so short that much must be gone. */
+export function tightenProblem(before: string, after: string): string {
+  if (after.length >= before.trim().length) return "The rewrite came out no shorter, so the note was left as it was.";
+  if (after.length < before.trim().length / 4) return "The rewrite came out so short that much of the story would be lost, so the note was left as it was.";
+  return "";
+}
+
+/**
+ * The names in a text: runs of capitalised words that follow a lowercase
+ * word or a comma, so a sentence's first word doesn't count. A rough
+ * check, used to notice names a rewrite dropped.
+ */
+export function namesIn(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(/(?<=[\p{Ll}\d,;][ ]["“(]?)\p{Lu}[\p{L}\d'’-]*(?: \p{Lu}[\p{L}\d'’-]*)*/gu)) {
+    const name = m[0].replace(/['’]s?$/u, "");
+    if (!/^I(?:['’]\p{L}+)?$/u.test(name)) found.add(name);
+  }
+  return [...found];
+}
+
+/** The names in `before` that `after` no longer has (a full name counts as kept when its first name is used alone in both). */
+export function namesLost(before: string, after: string): string[] {
+  const names = namesIn(before);
+  const has = (name: string) => new RegExp(`(?<![\\p{L}\\d])${name}(?![\\p{L}\\d])`, "u").test(after);
+  return names.filter((n) => {
+    const first = n.split(" ")[0]!;
+    return !has(n) && !(first !== n && names.includes(first) && has(first));
+  });
 }
 
 /** The note with a new part added at the end. */

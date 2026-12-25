@@ -22,6 +22,8 @@
  * (src/summary.ts). Under it: how far it reaches, how many of the latest
  * messages go word for word, whether it folds on its own, fold now, and
  * start over. Folding adds to the end of the note; what you wrote stays.
+ * Once the note is long there's also tighten, which rewrites all of it
+ * shorter, and undo for that.
  */
 
 import { $, api, attempt, cardById, escapeHtml, fitText, gem, state } from "./core.js";
@@ -30,7 +32,7 @@ import { confirmDialog, openOverlay, place } from "./overlay.js";
 
 /** What each note is for, shown in it while it's empty. */
 const NOTE_HINTS = {
-  "Story so far": "older scenes, as finished beats · stands in for the messages it covers",
+  "Story so far": "older scenes, in brief · stands in for the messages it covers",
   "Right now": "where the story stands",
   "Who knows what": "one line per secret",
 };
@@ -139,14 +141,16 @@ function summaryHtml(n) {
   if (!summary) return "";
   const s = summary;
   let line;
-  if (s.folding) line = "Writing the next part…";
+  if (s.folding) line = s.tightening ? "Tightening the note… it can take a minute." : "Writing the next part…";
   else if (s.covered) line = `Covers the first ${plural(s.covered, "message")}${s.sent ? ", which aren't sent word for word" : `, but it's ${n.enabled ? "empty" : "switched off"}, so they're sent word for word`}.`;
   else line = "Nothing folded in yet: every message is sent word for word.";
   if (!s.folding && s.waiting) line += ` ${plural(s.waiting, "older message")} could be folded in${s.auto ? `; it folds on its own at ${s.batch}` : ""}.`;
   const stale = s.stale && !s.folding ? `<p class="sc-sum-warn" role="status">A folded message was edited, deleted or swapped for another version since. Check the summary still fits. <button type="button" class="btn ghost press sc-inline" data-sum="checked">it fits</button></p>` : "";
-  const error = s.error && !s.folding ? `<p class="sc-sum-warn" role="alert">Couldn't fold: ${escapeHtml(s.error)}</p>` : "";
+  const error = s.error && !s.folding ? `<p class="sc-sum-warn" role="alert">Couldn't update the summary: ${escapeHtml(s.error)}</p>` : "";
+  const long = s.long && !s.folding ? `<p class="meta sc-sum-line">It's long, about ${s.tokens.toLocaleString("en")} tokens. Tighten rewrites all of it shorter, your own lines too. You can undo it.</p>` : "";
+  const lost = s.tightened?.lost.length && !s.folding ? `<p class="sc-sum-warn" role="status">Names tightening left out: ${escapeHtml(s.tightened.lost.join(", "))}. Add back any that matter, or undo it.</p>` : "";
   return `<div class="sc-sum" aria-live="polite">
-      <p class="meta sc-sum-line">${escapeHtml(line)}</p>${stale}${error}
+      <p class="meta sc-sum-line">${escapeHtml(line)}</p>${long}${lost}${stale}${error}
       <div class="sc-sum-row">
         <span class="depth" role="group" aria-label="Messages kept word for word"><span class="meta">latest kept word for word</span>
           <button type="button" class="step press" data-keep="-10" aria-label="Keep 10 fewer word for word" aria-disabled="${s.keep <= 10}">−</button>
@@ -156,6 +160,8 @@ function summaryHtml(n) {
       </div>
       <div class="sc-add sc-sum-acts">
         <button type="button" class="raised press btn" data-sum="fold" ${s.folding || !s.waiting ? 'aria-disabled="true"' : ""}>${icon.text(16)}fold now</button>
+        ${s.long ? `<button type="button" class="raised press btn" data-sum="tighten" ${s.folding ? 'aria-disabled="true"' : ""}>tighten</button>` : ""}
+        ${s.tightened ? `<button type="button" class="ghost press btn" data-sum="untighten" ${s.folding ? 'aria-disabled="true"' : ""}>undo tighten</button>` : ""}
         ${s.covered || n.content.trim() ? `<button type="button" class="ghost press btn" data-sum="reset" ${s.folding ? 'aria-disabled="true"' : ""}>start over</button>` : ""}
       </div>
     </div>`;
@@ -181,14 +187,20 @@ async function onSummary(e) {
   const what = act.dataset.sum;
   if (what === "reset" && !(await confirmDialog({ title: "Start the story so far over?", body: ["The note is emptied, and every message is sent word for word again until it's folded anew."], confirm: "start over", opener: act }))) return true;
   await flushAll();
-  if (what === "fold") {
-    summary = { ...summary, folding: true, error: "" };
+  if (what === "untighten") {
+    // The edits just saved may be the ones undoing would lose.
+    const now = await attempt(() => api("GET", `/api/chats/${state.chatId}/summary`));
+    if (!now) return true;
+    if (now.tightened?.edited && !(await confirmDialog({ title: "Undo the tightening?", body: ["The note goes back to how it read before. It was edited since, and those edits are lost.", "Messages folded in since then are sent word for word again until they're folded anew."], confirm: "undo it", opener: act }))) return true;
+  }
+  if (what === "fold" || what === "tighten") {
+    summary = { ...summary, folding: true, tightening: what === "tighten", error: "" };
     redraw();
   }
   const done = await attempt(() => api("POST", `/api/chats/${state.chatId}/summary/${what}`));
   if (done) await takeNote(done);
   else await refreshSummary();
-  menu().querySelector(what === "reset" ? "[data-sum=fold]" : `[data-sum="${what}"]`)?.focus();
+  (menu().querySelector(`[data-sum="${what}"]`) ?? menu().querySelector("[data-sum=fold]"))?.focus();
   return true;
 }
 

@@ -24,6 +24,11 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   switch them off), sent under their title as a heading, and nothing at all
   while empty. Edit them from the scene menu, one tap each. Cards describe
   who someone is; story state belongs here.
+- **Story so far**, a third chat note, stands in for older messages. The
+  latest 50 go word for word; older ones are folded in, 20 or more at a
+  time, as what changed and what's still raw rather than a play-by-play.
+  Past about 3,000 tokens the scene menu offers **tighten**, which rewrites
+  the note shorter, lists names that went missing, and can be undone.
 - **Cards** with a name, description, advanced description and system prompt,
   plus custom fields (a voice bank, say). A card can be your persona ("This is
   me", which fills `{{user}}`) or not a character at all (a world or faction,
