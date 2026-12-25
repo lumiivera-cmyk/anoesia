@@ -18,6 +18,9 @@ let fake: ReturnType<typeof Bun.serve>;
 /** What the stand-in model received, newest last. */
 let received: { model: string; messages: { role: string; content: string }[] }[];
 let reply: string;
+/** Why it stopped, and how long it takes (ms). */
+let finish: string;
+let delay: number;
 
 function start(env: Record<string, string> = {}) {
   app = createApp(loadConfig({ DATA_DIR: dir, NANOGPT_API_KEY: "test-key", NANOGPT_BASE_URL: `http://127.0.0.1:${fake.port}/v1`, ...env }));
@@ -41,6 +44,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "anoesia-"));
   received = [];
   reply = "Ada glances up from the setlist.";
+  finish = "stop";
+  delay = 0;
   fake = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -48,7 +53,9 @@ beforeEach(() => {
       if (request.headers.get("authorization") === "Bearer bad") return Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
       const body = (await request.json()) as (typeof received)[number];
       received.push(body);
-      return Response.json({ model: body.model, choices: [{ message: { content: reply }, finish_reason: "stop" }] });
+      const answer = { model: body.model, choices: [{ message: { content: reply }, finish_reason: finish }] };
+      if (delay) await Bun.sleep(delay);
+      return Response.json(answer);
     },
   });
   start();
@@ -818,7 +825,7 @@ describe("the story so far", () => {
     expect(folded.note.content).toBe(reply);
     // The request: the instructions, then the summary so far and the messages to fold.
     const asked = received.at(-1)!.messages;
-    expect(asked[0]!.content).toContain("Close out what is closed");
+    expect(asked[0]!.content).toContain("Never rule that a feeling");
     expect(asked[1]!.content).toContain("Hana: Line 1.");
     expect(asked[1]!.content).toContain("Narrator: Line 20.");
     expect(asked[1]!.content).not.toContain("Line 21.");
@@ -854,6 +861,119 @@ describe("the story so far", () => {
     expect(reset).toMatchObject({ covered: 0, sent: false });
     expect(reset.note.content).toBe("");
     expect(sentLines((await call("GET", `/api/chats/${chat.id}/preview`)).data)).toHaveLength(12);
+  });
+
+  /** A long note, about 3,500 tokens, that mentions Studio B and Merit once. */
+  const LONG = `Hana moved to Old Town with Merit, and they rehearse in Studio B.\n\n${"Hana ran the scales again while Ada watched the door. ".repeat(260).trim()}`;
+  const SHORT = `Hana moved to Old Town and rehearses there with Ada.\n\n${"Hana kept at the scales. ".repeat(200).trim()}`;
+  const act = (id: string, what: string) => call("POST", `/api/chats/${id}/summary/${what}`);
+
+  /** A chat folded through line 8 of 12, with LONG as its note. */
+  async function longNote() {
+    const chat = await longChat(12);
+    await call("PATCH", `/api/chats/${chat.id}`, { summaryKeep: 4 });
+    const note = (await act(chat.id, "fold")).data.note;
+    await call("PATCH", `/api/blocks/${note.id}`, { content: LONG });
+    return { chat, noteId: note.id as string };
+  }
+  const add = (chatId: string, from: number, to: number) => {
+    for (let i = from; i <= to; i++) app.store.addMessage({ chatId, role: i % 2 ? "user" : "assistant", author: i % 2 ? "user" : "narrator", content: `Line ${i}.` });
+  };
+
+  test("tightening rewrites the note, says which names went, and can be undone, with what was folded in since kept", async () => {
+    const { chat, noteId } = await longNote();
+    expect(await summary(chat.id)).toMatchObject({ long: true, tightened: null });
+    reply = SHORT;
+    const done = (await act(chat.id, "tighten")).data;
+    expect(done).toMatchObject({ covered: 8, folding: false, long: false, error: "", tightened: { edited: false, lost: ["Merit", "Studio B"] } });
+    expect(done.note.content).toBe(SHORT);
+    expect(received.at(-1)!.messages[1]!.content).toContain("Merit, Studio B");
+
+    add(chat.id, 13, 16);
+    reply = "They toured the night market.";
+    await act(chat.id, "fold");
+    expect(app.store.summaryNote(chat.id).content).toBe(`${SHORT}\n\n${reply}`);
+    const undone = (await act(chat.id, "untighten")).data;
+    expect(undone.note.content).toBe(`${LONG}\n\n${reply}`);
+    expect(undone).toMatchObject({ covered: 12, tightened: null });
+    expect((await act(chat.id, "untighten")).status).toBe(400);
+    // Editing the note afterwards doesn't bring the undone tightening back.
+    await call("PATCH", `/api/blocks/${noteId}`, { content: "Rewritten by hand." });
+    expect((await summary(chat.id)).tightened).toBeNull();
+  });
+
+  test("a note edited after tightening goes back whole when undone, and later messages go word for word again", async () => {
+    const { chat, noteId } = await longNote();
+    reply = SHORT;
+    await act(chat.id, "tighten");
+    await call("PATCH", `/api/blocks/${noteId}`, { content: `Merit came too. ${SHORT}` });
+    expect((await summary(chat.id)).tightened).toEqual({ edited: true, lost: ["Studio B"] });
+    add(chat.id, 13, 16);
+    reply = "They toured the night market.";
+    await act(chat.id, "fold");
+    const undone = (await act(chat.id, "untighten")).data;
+    expect(undone).toMatchObject({ covered: 8, waiting: 4, stale: false });
+    expect(undone.note.content).toBe(LONG);
+  });
+
+  test("a rewrite that's cut off, too short, no shorter, or overtaken by an edit changes nothing", async () => {
+    const { chat, noteId } = await longNote();
+    for (const [text, why] of [["Hana sang.", "so short"], [`${LONG} And more.`, "no shorter"]] as const) {
+      reply = text;
+      expect((await act(chat.id, "tighten")).data).toMatchObject({ error: expect.stringContaining(why), tightened: null });
+      expect(app.store.summaryNote(chat.id).content).toBe(LONG);
+    }
+    reply = SHORT;
+    finish = "length";
+    expect((await act(chat.id, "tighten")).data.error).toContain("ran out of tokens");
+    finish = "stop";
+    delay = 50;
+    const running = act(chat.id, "tighten");
+    await Bun.sleep(15);
+    expect(await summary(chat.id)).toMatchObject({ folding: true, tightening: true });
+    expect((await act(chat.id, "untighten")).status).toBe(400);
+    await call("PATCH", `/api/blocks/${noteId}`, { content: `${LONG} Mine.` });
+    expect((await running).data).toMatchObject({ error: expect.stringContaining("changed while"), tightened: null });
+    expect(app.store.summaryNote(chat.id).content).toBe(`${LONG} Mine.`);
+  });
+
+  test("a fold cut off at the token limit is not saved", async () => {
+    const chat = await longChat(12);
+    await call("PATCH", `/api/chats/${chat.id}`, { summaryKeep: 4 });
+    finish = "length";
+    expect((await act(chat.id, "fold")).data).toMatchObject({ covered: 0, error: expect.stringContaining("ran out of tokens") });
+  });
+
+  test("a branch can undo a tightening too; rewinding to before it needs no undo; starting over forgets it", async () => {
+    const { chat } = await longNote();
+    add(chat.id, 13, 13); // line 12 keeps the long note
+    reply = SHORT;
+    await act(chat.id, "tighten");
+    add(chat.id, 14, 14); // line 13 keeps the tight one
+    const all = app.store.messages(chat.id);
+    const branch = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: all[12]!.id })).data.chat;
+    expect((await act(branch.id, "untighten")).data.note.content).toBe(LONG);
+    expect(app.store.summaryNote(chat.id).content).toBe(SHORT);
+
+    const other = (await call("POST", `/api/chats/${chat.id}/branch`, { messageId: all[12]!.id })).data.chat;
+    await act(other.id, "reset");
+    await call("PATCH", `/api/blocks/${app.store.summaryNote(other.id).id}`, { content: "A new start." });
+    expect((await summary(other.id)).tightened).toBeNull();
+
+    await call("POST", `/api/chats/${chat.id}/rewind`, { messageId: all[11]!.id });
+    expect(app.store.summaryNote(chat.id).content).toBe(LONG);
+    expect((await summary(chat.id)).tightened).toBeNull();
+  });
+
+  test("with no persona card, the summary is told to use the story's own name for you", async () => {
+    const chat = (await call("POST", "/api/chats", { name: "No persona" })).data;
+    await call("POST", "/api/profiles", { name: "Test", model: "test/model", temperature: 0.8 });
+    add(chat.id, 1, 6);
+    await call("PATCH", `/api/chats/${chat.id}`, { summaryKeep: 4 });
+    await act(chat.id, "fold");
+    const asked = received.at(-1)!.messages;
+    expect(asked[0]!.content).toContain('whose lines are marked "User"');
+    expect(asked[1]!.content).toContain("User: Line 1.");
   });
 
   test("rewind and branch take the summary back to how it stood at that message", async () => {
