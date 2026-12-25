@@ -10,7 +10,7 @@ import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT, NOW_NOTE } from "./prompt.ts";
 import { MAX_QUOTE, MAX_WHY, MEMORIES_TITLE, RECALLS, memoriesText } from "./memories.ts";
-import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash } from "./summary.ts";
+import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash, namesLost } from "./summary.ts";
 import { type Timer, checkTimer, ranOut, repliesAfter } from "./turns.ts";
 import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Memory, Message, Photo, Profile, PromptBlock, ProviderId, Recall, ReasoningEffort, Settings } from "./types.ts";
 
@@ -874,12 +874,81 @@ export class Store {
     return this.chat(chatId);
   }
 
+  /**
+   * Replace the summary with a tighter one, if the note still reads as it
+   * did when the rewrite was asked for (`before`). The old text is kept in
+   * prompt_history with how far the summary reached, for `untighten`.
+   * Returns whether it was saved.
+   */
+  tighten(chatId: string, before: string, after: string): boolean {
+    let ok = false;
+    this.db.transaction(() => {
+      const note = this.summaryNote(chatId);
+      if (note.content !== before) return;
+      const { through, hash } = this.chat(chatId).summary;
+      this.logSummary(chatId, "tighten", { content: before, through, hash }, { content: after });
+      this.db.query("UPDATE prompt_blocks SET content = ? WHERE id = ?").run(after, note.id);
+      ok = true;
+    })();
+    return ok;
+  }
+
+  private logSummary(chatId: string, kind: "tighten" | "untighten", before: unknown, after: unknown): void {
+    this.db
+      .query("INSERT INTO prompt_history (id, chat_id, target, label, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(newId(), chatId, `${kind}:${chatId}`, `Note: ${SUMMARY_NOTE} (${kind === "tighten" ? "tightened" : "tightening undone"})`, JSON.stringify(before), JSON.stringify(after), now());
+  }
+
+  /**
+   * The latest tightening the note still carries, or null. It carries one
+   * when it begins with the tightened text; or, edited since, when the
+   * summary still reaches at least as far and the old text isn't back.
+   * `edited` says which: undoing then loses those edits.
+   */
+  tightened(chatId: string): { id: string; edited: boolean; lost: string[]; before: string; after: string; through: number; hash: string } | null {
+    const content = this.summaryNote(chatId).content;
+    if (!content.trim()) return null;
+    const { through } = this.chat(chatId).summary;
+    const rows = this.db.query("SELECT id, before, after FROM prompt_history WHERE target = ? ORDER BY rowid DESC").all(`tighten:${chatId}`) as { id: string; before: string; after: string }[];
+    for (const r of rows) {
+      const was = JSON.parse(r.before) as { content: string; through: number; hash: string };
+      const now = JSON.parse(r.after) as { content: string; undone?: boolean };
+      const clean = content.startsWith(now.content);
+      if (!clean && (now.undone || through < was.through || content.startsWith(was.content.trimEnd()))) continue;
+      // What it left out is worth saying until the next part is folded in.
+      const lost = through === was.through ? namesLost(was.content, content) : [];
+      return { id: r.id, edited: !clean, lost, before: was.content, after: now.content, through: was.through, hash: was.hash };
+    }
+    return null;
+  }
+
+  /**
+   * Undo the latest tightening. Parts folded in since stay, after the old
+   * text. If the note was edited since, they can't be told apart from the
+   * edits: the old text comes back alone and the summary reaches where it
+   * did then, so the messages folded since go word for word again.
+   */
+  untighten(chatId: string): void {
+    const t = this.tightened(chatId);
+    if (!t) throw new ValidationError("There's no tightening to undo.");
+    this.db.transaction(() => {
+      const note = this.summaryNote(chatId);
+      const back = t.edited ? t.before : t.before.trimEnd() + note.content.slice(t.after.length);
+      this.logSummary(chatId, "untighten", { content: note.content }, { content: back });
+      this.db.query("UPDATE prompt_history SET after = ? WHERE id = ?").run(JSON.stringify({ content: t.after, undone: true }), t.id);
+      this.db.query("UPDATE prompt_blocks SET content = ? WHERE id = ?").run(back, note.id);
+      if (t.edited) this.db.query("UPDATE chats SET summary_through = ?, summary_hash = ? WHERE id = ?").run(t.through, t.hash, chatId);
+    })();
+  }
+
   /** Start the summary over: the note is emptied and every message goes word for word again. */
   resetSummary(chatId: string): Chat {
     this.chat(chatId);
     this.db.transaction(() => {
       this.db.query("UPDATE chats SET summary_through = 0, summary_hash = '' WHERE id = ?").run(chatId);
       this.db.query("UPDATE prompt_blocks SET content = '' WHERE id = ?").run(this.summaryNote(chatId).id);
+      // A new summary doesn't carry the old one's tightenings.
+      this.db.query("UPDATE prompt_history SET after = json_set(after, '$.undone', json('true')) WHERE target = ?").run(`tighten:${chatId}`);
     })();
     return this.chat(chatId);
   }
@@ -908,6 +977,10 @@ export class Store {
       const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge, timer, timer_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       for (const b of blocks) insertBlock.run(newId(), id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, b.title as string, b.content as string, b.role as string, b.enabled as number, (b.depth as number | null) ?? null, b.position as number, (b.nudge as number) ?? 0, (b.timer as number | null) ?? null, (b.timer_from as number | null) ?? null);
       this.db.query("INSERT INTO macro_vars (scope, key, value) SELECT ?, key, value FROM macro_vars WHERE scope = ?").run(id, chatId);
+      // The kept texts from before each tightening, so the branch can undo them too.
+      const tightenings = this.db.query("SELECT label, before, after, created_at FROM prompt_history WHERE target = ? ORDER BY rowid").all(`tighten:${chatId}`) as { label: string; before: string; after: string; created_at: string }[];
+      const insertTightening = this.db.query("INSERT INTO prompt_history (id, chat_id, target, label, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      for (const t of tightenings) insertTightening.run(newId(), id, `tighten:${id}`, t.label, t.before, t.after, t.created_at);
       const messages = this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq <= ? ORDER BY seq").all(chatId, seq) as Row[];
       const insertMessage = this.db.query(
         "INSERT INTO messages (id, chat_id, seq, role, author, swipes, reasonings, swipe_index, profile_id, model, created_at, edited_at, story) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

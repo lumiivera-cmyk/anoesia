@@ -14,7 +14,7 @@ import { ApiError, CancelledError, createChatCompletion, listModels, streamChatC
 import { KNOWN_MACROS } from "./macros.ts";
 import { assemblePrompt, cleanReply } from "./prompt.ts";
 import { NUDGES } from "./nudges.ts";
-import { FOLD_BATCH, foldMessages, foldStatus, nextFold } from "./summary.ts";
+import { FOLD_BATCH, TIGHTEN_OVER, foldMessages, foldStatus, nextFold, tightenMessages, tightenProblem, tokensOf } from "./summary.ts";
 import { type AgentImages, branch, editText, prepareTurn, rewind, rewindCount, setAsideLastAnswer, switchVersion } from "./agent.ts";
 import { AgentStore } from "./agentstore.ts";
 import { compactDiff, diff } from "./diff.ts";
@@ -24,7 +24,7 @@ import { PromptHistory } from "./history.ts";
 import { exportFileName, exportStory } from "./export.ts";
 import { Providers, VERTEX_REGIONS } from "./providers.ts";
 import type { Timer } from "./turns.ts";
-import type { AgentEdit, Message, PromptBlock, ProviderId } from "./types.ts";
+import type { AgentEdit, Chat, ChatMessage, Message, PromptBlock, ProviderId } from "./types.ts";
 
 export interface App {
   fetch: (request: Request) => Promise<Response>;
@@ -331,6 +331,67 @@ export function createApp(config: Config): App {
   /** The summary being written in each chat (one at a time), and the last one's error. */
   const folding = new Map<string, Promise<void>>();
   const foldErrors = new Map<string, string>();
+  /** The chats whose job in `folding` is a tightening, not a fold. */
+  const tightening = new Set<string>();
+
+  /** Who the summary requests say is who: your persona (null without a card for it) and the cast's characters. */
+  function summaryNames(chat: Chat) {
+    const cards = chat.cast.map((id) => store.card(id));
+    return { userName: cards.find((c) => c.isPersona)?.name ?? null, cast: cards.filter((c) => !c.isPersona && c.isCharacter).map((c) => c.name) };
+  }
+
+  /** One summary request, on the RP profile. A text cut off at the token limit is an error: it would lose part of the story. */
+  async function writeSummary(messages: ChatMessage[], minTokens: number): Promise<string> {
+    const settings = store.settings();
+    if (!settings.rpProfileId) throw new ValidationError("Pick a connection profile first (Settings → Connections).");
+    const profile = store.profile(settings.rpProfileId);
+    if (!profile.model) throw new ValidationError(`The profile "${profile.name}" has no model yet.`);
+    const result = await createChatCompletion(api, {
+      model: profile.model,
+      provider: profile.provider,
+      messages,
+      // A summary wants to be faithful more than surprising.
+      temperature: Math.min(profile.temperature, 0.7),
+      maxTokens: Math.max(profile.maxTokens, minTokens),
+      topP: profile.topP,
+      minP: profile.minP,
+      reasoningEffort: profile.reasoningEffort,
+      extraParams: profile.extraParams ? (JSON.parse(profile.extraParams) as Json) : undefined,
+    });
+    if (result.finishReason === "length") throw new ApiError("The model ran out of tokens partway through the summary, so nothing was saved. Try raising Longest reply in Settings → Connections.");
+    const text = cleanReply(result.content);
+    if (!text) throw new ApiError("The model returned an empty summary.");
+    return text;
+  }
+
+  /**
+   * Rewrite a chat's long "Story so far" shorter. The old text is kept, so
+   * it can be undone. Nothing is saved if the note changed meanwhile, or
+   * if the rewrite is no shorter or suspiciously short.
+   */
+  function tighten(chatId: string): Promise<void> {
+    if (folding.has(chatId)) throw new ValidationError("The summary is being written. Wait for it to finish, then tighten it.");
+    const before = store.summaryNote(chatId).content;
+    if (tokensOf(before) < TIGHTEN_OVER) throw new ValidationError("The summary is short enough as it is.");
+    tightening.add(chatId);
+    const job = (async () => {
+      foldErrors.delete(chatId);
+      try {
+        const after = await writeSummary(tightenMessages({ summary: before, ...summaryNames(store.chat(chatId)) }), 12000);
+        const problem = tightenProblem(before, after);
+        if (problem) throw new ApiError(problem);
+        if (!store.tighten(chatId, before, after)) throw new ValidationError("The note changed while it was being tightened, so your version was kept. Try again.");
+      } catch (error) {
+        if (!(error instanceof ApiError || error instanceof ValidationError || error instanceof NotFoundError)) console.error(error);
+        foldErrors.set(chatId, errorMessage(error));
+      } finally {
+        folding.delete(chatId);
+        tightening.delete(chatId);
+      }
+    })();
+    folding.set(chatId, job);
+    return job;
+  }
 
   /**
    * Fold a chat's older messages into its "Story so far" note
@@ -349,26 +410,8 @@ export function createApp(config: Config): App {
           const chat = store.chat(chatId);
           const batch = nextFold(chat, store.messages(chatId));
           if (!batch.length) return;
-          const settings = store.settings();
-          if (!settings.rpProfileId) throw new ValidationError("Pick a connection profile first (Settings → Connections).");
-          const profile = store.profile(settings.rpProfileId);
-          if (!profile.model) throw new ValidationError(`The profile "${profile.name}" has no model yet.`);
-          const cards = chat.cast.map((id) => store.card(id));
-          const persona = cards.find((c) => c.isPersona);
-          const result = await createChatCompletion(api, {
-            model: profile.model,
-            provider: profile.provider,
-            messages: foldMessages({ summary: store.summaryNote(chatId).content, batch, userName: persona?.name ?? "User", cast: cards.filter((c) => !c.isPersona && c.isCharacter).map((c) => c.name) }),
-            // A summary wants to be faithful more than surprising.
-            temperature: Math.min(profile.temperature, 0.7),
-            maxTokens: Math.max(profile.maxTokens, 2000),
-            topP: profile.topP,
-            minP: profile.minP,
-            reasoningEffort: profile.reasoningEffort,
-            extraParams: profile.extraParams ? (JSON.parse(profile.extraParams) as Json) : undefined,
-          });
-          const part = cleanReply(result.content);
-          if (!part) throw new ApiError("The model returned an empty summary.");
+          const { userName, cast } = summaryNames(chat);
+          const part = await writeSummary(foldMessages({ summary: store.summaryNote(chatId).content, batch, userName, cast }), 2000);
           if (!store.foldIn(chatId, chat.summary.through, batch, part)) return;
         }
       } catch (error) {
@@ -392,7 +435,22 @@ export function createApp(config: Config): App {
   /** How the summary stands, for the scene menu and the chat. */
   function summaryView(chatId: string) {
     const note = store.summaryNote(chatId);
-    return { ...foldStatus(store.chat(chatId), store.messages(chatId)), batch: FOLD_BATCH, noteId: note.id, sent: note.enabled && Boolean(note.content.trim()), folding: folding.has(chatId), error: foldErrors.get(chatId) ?? "" };
+    const tokens = tokensOf(note.content);
+    const t = store.tightened(chatId);
+    return {
+      ...foldStatus(store.chat(chatId), store.messages(chatId)),
+      batch: FOLD_BATCH,
+      noteId: note.id,
+      sent: note.enabled && Boolean(note.content.trim()),
+      folding: folding.has(chatId),
+      tightening: tightening.has(chatId),
+      error: foldErrors.get(chatId) ?? "",
+      tokens,
+      /** Long enough to offer tightening. */
+      long: tokens >= TIGHTEN_OVER,
+      /** The tightening that can be undone: whether the note was edited since, and the names it left out. */
+      tightened: t && { edited: t.edited, lost: t.lost },
+    };
   }
 
   function editView(e: AgentEdit) {
@@ -649,7 +707,7 @@ export function createApp(config: Config): App {
       const outcome = store.rewindChat(chatId, b.messageId);
       return json({ ...chatView(chatId), ...outcome });
     }
-    // The story so far: how it stands, fold now, the folded messages are fine as they are, start over.
+    // The story so far: how it stands, fold now, the folded messages are fine as they are, tighten it, undo that, start over.
     if ((p = m("/api/chats/:id/summary")) && method === "GET") return json(summaryView(p[0]!));
     if ((p = m("/api/chats/:id/summary/fold")) && method === "POST") {
       await fold(p[0]!);
@@ -657,6 +715,15 @@ export function createApp(config: Config): App {
     }
     if ((p = m("/api/chats/:id/summary/checked")) && method === "POST") {
       store.summaryChecked(p[0]!);
+      return json({ ...summaryView(p[0]!), note: store.summaryNote(p[0]!) });
+    }
+    if ((p = m("/api/chats/:id/summary/tighten")) && method === "POST") {
+      await tighten(p[0]!);
+      return json({ ...summaryView(p[0]!), note: store.summaryNote(p[0]!) });
+    }
+    if ((p = m("/api/chats/:id/summary/untighten")) && method === "POST") {
+      if (folding.has(p[0]!)) throw new ValidationError("The summary is being written. Wait for it to finish, then undo.");
+      store.untighten(p[0]!);
       return json({ ...summaryView(p[0]!), note: store.summaryNote(p[0]!) });
     }
     if ((p = m("/api/chats/:id/summary/reset")) && method === "POST") {
