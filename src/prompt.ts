@@ -27,7 +27,8 @@
  * what" (one line per secret). They are blocks like any other, sent under
  * a `## Title` heading, and nothing when empty. "What comes to mind" goes
  * the same way; its text is the chat's bookmarked memories
- * (src/memories.ts), filled in by the store.
+ * (src/memories.ts), filled in by the store. So does "Lore", the lore
+ * notes awake for this reply (src/lore.ts).
  *
  * A block with a turn timer (src/turns.ts) is left out once it has run out.
  *
@@ -152,7 +153,7 @@ export function assemblePrompt(input: PromptInput): AssembledPrompt {
 
   const blockItem = (b: PromptBlock): Item | null => {
     if (!b.enabled || b.kind === "history" || !b.content.trim() || ranOut(b) || heldBack(b, input.cards)) return null;
-    if (b.kind === "note" || b.kind === "memories") return { label: b.title, source: `block:${b.id}`, role: b.role, text: `## ${b.title}\n\n${b.content.trim()}`, depth: b.depth ?? undefined };
+    if (b.kind === "note" || b.kind === "memories" || b.kind === "lore") return { label: b.title, source: `block:${b.id}`, role: b.role, text: `## ${b.title}\n\n${b.content.trim()}`, depth: b.depth ?? undefined };
     if (b.kind === "field") {
       const card = input.cards.get(b.cardId ?? "");
       if (!card) return null;

@@ -6,13 +6,15 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT, NOW_NOTE } from "./prompt.ts";
+import { DEFAULT_STAY, LORE_TITLE, MAX_CUES, MAX_LORE, MAX_STAY, WAKES, lorePrompt, wakeOf } from "./lore.ts";
 import { MAX_QUOTE, MAX_WHY, MEMORIES_TITLE, RECALLS, memoriesText } from "./memories.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash, namesLost } from "./summary.ts";
 import { type Timer, checkTimer, ranOut, repliesAfter } from "./turns.ts";
-import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, Memory, Message, Photo, Profile, PromptBlock, ProviderId, Recall, ReasoningEffort, Settings } from "./types.ts";
+import type { Background, BlockKind, Material, StoryState, Card, CardField, Chat, FieldKey, Finish, LoreNote, LoreWake, Memory, Message, Photo, Profile, PromptBlock, ProviderId, Recall, ReasoningEffort, Settings } from "./types.ts";
 
 const now = () => new Date().toISOString();
 
@@ -31,6 +33,11 @@ const POSITION = /^\d{1,3}% \d{1,3}%$/;
 const FINISHES: Finish[] = ["roiro", "tamenuri", "shunkei"];
 const PRESET_COLOURS = ["violet", "blue", "pink"];
 const HEX = /^#[0-9A-F]{6}$/;
+
+/** The blocks written from something else of the chat's, in the order a new chat gets them. */
+const WRITTEN: [BlockKind, string][] = [["lore", LORE_TITLE], ["memories", MEMORIES_TITLE]];
+/** The chat's own standing blocks: a card new to the cast goes ahead of them. */
+const OWN_KINDS: BlockKind[] = ["note", "lore", "memories"];
 
 type Row = Record<string, unknown>;
 
@@ -419,10 +426,13 @@ export class Store {
    * sit right above it), a new field on a card
    * goes after that card's last block, and a card taken out of the cast
    * loses its blocks. A chat from before notes gets them just before the
-   * history. What's left on their timers is counted over `history` (the
-   * chat's messages, unless a reply is being written again).
+   * history.
+   *
+   * What's left on their timers, and which lore is awake, are worked out
+   * from `history`: the chat's messages, unless a reply is being written
+   * again.
    */
-  blocks(chatId: string, history?: { seq: number; role: string }[]): PromptBlock[] {
+  blocks(chatId: string, history?: Message[]): PromptBlock[] {
     const chat = this.chat(chatId);
     this.db.transaction(() => this.syncBlocks(chat))();
     const settings = this.settings();
@@ -443,6 +453,8 @@ export class Store {
         if (b.timer !== null) b.left = Math.max(0, b.timer - repliesAfter(messages, rows[i]!.timer_from as number));
       });
     }
+    const lore = blocks.find((b) => b.kind === "lore");
+    if (lore) lore.content = this.loreNow(chat, blocks, history);
     return blocks;
   }
 
@@ -451,6 +463,26 @@ export class Store {
     const names = new Map(chat.cast.map((id) => [id, this.card(id).name]));
     const onstage = new Set(chat.cast.filter((id) => !chat.offstage.includes(id)));
     return memoriesText(this.memories(chat.id), names, onstage);
+  }
+
+  /** The text the Lore block sends now: the notes that are awake. */
+  private loreNow(chat: Chat, blocks: PromptBlock[], history?: Message[]): string {
+    const notes = this.loreNotes(chat.id);
+    if (!notes.length) return "";
+    const messages = history ?? this.lateMessages(chat.id, notes);
+    const rightNow = rightNowSent(blocks);
+    return lorePrompt(notes.filter((n) => wakeOf(n, messages, rightNow).awake), this.cardNames());
+  }
+
+  /** The messages late enough that a mention in them could still keep one of these notes awake. */
+  private lateMessages(chatId: string, notes: LoreNote[]): Message[] {
+    const stay = Math.max(1, ...notes.map((n) => n.stay));
+    const from = this.db.query("SELECT seq FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1 OFFSET ?").get(chatId, stay - 1) as { seq: number } | null;
+    return (this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq >= ? ORDER BY seq").all(chatId, from?.seq ?? 0) as Row[]).map(toMessage);
+  }
+
+  private cardNames(): Map<string, string> {
+    return new Map((this.db.query("SELECT id, name FROM cards").all() as { id: string; name: string }[]).map((c) => [c.id, c.name]));
   }
 
   block(id: string): PromptBlock {
@@ -468,7 +500,7 @@ export class Store {
       insert.run(newId(), chat.id, "main", null, null, position++);
       for (const cardId of chat.cast) for (const f of this.card(cardId).fields) insert.run(newId(), chat.id, "field", cardId, f.id, position++);
       for (const title of CHAT_NOTES) this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, 'note', ?, 'system', ?)").run(newId(), chat.id, title, position++);
-      this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, 'memories', ?, 'system', ?)").run(newId(), chat.id, MEMORIES_TITLE, position++);
+      for (const [kind, title] of WRITTEN) this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, ?, ?, 'system', ?)").run(newId(), chat.id, kind, title, position++);
       this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, role, position) VALUES (?, ?, 'history', 'user', ?)").run(newId(), chat.id, position);
       return;
     }
@@ -488,6 +520,12 @@ export class Store {
     if (missing.length) blocks.splice(notesAt, 0, ...missing.map((title) => ({ id: newId(), kind: "note", title, card_id: null, field_id: null, new: true })));
     // "What comes to mind", once (a chat from before memories gets it just before the history, after its notes).
     if (!blocks.some((b) => b.kind === "memories")) blocks.splice(blocks.findIndex((b) => b.kind === "history"), 0, { id: newId(), kind: "memories", title: MEMORIES_TITLE, card_id: null, field_id: null, new: true });
+    // Its lore, once (a chat from before lore gets it just before the history, ahead of What comes to mind if that sits there).
+    if (!blocks.some((b) => b.kind === "lore")) {
+      let at = blocks.findIndex((b) => b.kind === "history");
+      if (blocks[at - 1]?.kind === "memories") at--;
+      blocks.splice(at, 0, { id: newId(), kind: "lore", title: LORE_TITLE, card_id: null, field_id: null, new: true });
+    }
     // Fields with no block yet.
     for (const cardId of chat.cast) {
       for (const f of this.card(cardId).fields) {
@@ -495,7 +533,7 @@ export class Store {
         const lastOfCard = blocks.map((b) => b.card_id).lastIndexOf(cardId);
         // A card new to the cast goes just before the history, ahead of the chat's notes if they sit there.
         let at = lastOfCard >= 0 ? lastOfCard + 1 : blocks.findIndex((b) => b.kind === "history");
-        if (lastOfCard < 0) while (at > 0 && (blocks[at - 1]!.kind === "note" || blocks[at - 1]!.kind === "memories")) at--;
+        if (lastOfCard < 0) while (at > 0 && OWN_KINDS.includes(blocks[at - 1]!.kind as BlockKind)) at--;
         blocks.splice(at, 0, { id: newId(), kind: "field", card_id: cardId, field_id: f.id, new: true });
       }
     }
@@ -503,7 +541,7 @@ export class Store {
     blocks.forEach((b, i) => {
       if (b.new) {
         if (b.kind === "history") this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, role, position) VALUES (?, ?, 'history', 'user', ?)").run(b.id as string, chat.id, i);
-        else if (b.kind === "note" || b.kind === "memories") this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, ?, ?, 'system', ?)").run(b.id as string, chat.id, b.kind, b.title as string, i);
+        else if (OWN_KINDS.includes(b.kind as BlockKind)) this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, title, role, position) VALUES (?, ?, ?, ?, 'system', ?)").run(b.id as string, chat.id, b.kind as string, b.title as string, i);
         else insert.run(b.id as string, chat.id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, i);
       } else update.run(i, b.id as string);
     });
@@ -546,6 +584,7 @@ export class Store {
           this.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(now(), block.cardId);
         } else if (block.kind === "main") this.updateSettings({ mainPrompt: raw.content });
         else if (block.kind === "memories") throw new ValidationError("What comes to mind is written from the chat's bookmarked memories. Change them in the scene menu.");
+        else if (block.kind === "lore") throw new ValidationError("The Lore block is written from the chat's lore notes. Change them in the scene menu.");
         else throw new ValidationError("The chat history's text is the chat itself.");
         if (restart && ranOut(block) && raw.content !== block.content) this.startTimer(id, block.timer);
       }
@@ -555,7 +594,7 @@ export class Store {
         this.startTimer(id, length);
       }
       if (raw.title !== undefined) {
-        if (block.kind !== "text") throw new ValidationError(block.kind === "note" ? "A chat note keeps its name." : block.kind === "memories" ? "What comes to mind keeps its name." : "Only your own blocks can be renamed here.");
+        if (block.kind !== "text") throw new ValidationError(block.kind === "note" ? "A chat note keeps its name." : block.kind === "memories" ? "What comes to mind keeps its name." : block.kind === "lore" ? "The Lore block keeps its name." : "Only your own blocks can be renamed here.");
         if (typeof raw.title !== "string" || !raw.title.trim()) throw new ValidationError("A block needs a title.");
         this.db.query("UPDATE prompt_blocks SET title = ? WHERE id = ?").run(raw.title.trim().slice(0, 200), id);
       }
@@ -588,6 +627,7 @@ export class Store {
     const block = this.block(id);
     if (block.kind === "note") throw new ValidationError("Every chat keeps its notes. Empty this one instead (an empty note sends nothing), or switch it off.");
     if (block.kind === "memories") throw new ValidationError("Every chat keeps What comes to mind. Switch it off instead; with no memories on, it sends nothing.");
+    if (block.kind === "lore") throw new ValidationError("Every chat keeps its Lore block. Switch it off instead; with no notes awake, it sends nothing.");
     if (block.kind !== "text") throw new ValidationError("Only your own blocks can be deleted. Switch this one off instead.");
     this.db.query("DELETE FROM prompt_blocks WHERE id = ?").run(id);
   }
@@ -722,7 +762,7 @@ export class Store {
     const notes = this.db.query("SELECT id, title, content FROM prompt_blocks WHERE chat_id = ? AND kind = 'note'").all(chatId) as { id: string; title: string; content: string }[];
     const timers = Object.fromEntries(notes.flatMap((n) => [this.timer(n.id)].flatMap((t) => (t ? [[n.title, t]] : []))));
     const chat = this.chat(chatId);
-    return { notes: Object.fromEntries(notes.map((n) => [n.title, n.content])), offstage: chat.offstage, summary: { through: chat.summary.through, hash: chat.summary.hash }, ...(Object.keys(timers).length ? { timers } : {}) };
+    return { notes: Object.fromEntries(notes.map((n) => [n.title, n.content])), offstage: chat.offstage, summary: { through: chat.summary.through, hash: chat.summary.hash }, lore: this.saveLoreSnapshot(chatId), ...(Object.keys(timers).length ? { timers } : {}) };
   }
 
   /** The story saved at a message, or null (it's the latest, or from before stories were saved). */
@@ -732,20 +772,25 @@ export class Store {
     try {
       const parsed = JSON.parse(row.story) as StoryState;
       const summary = parsed.summary && Number.isInteger(parsed.summary.through) ? { through: parsed.summary.through, hash: String(parsed.summary.hash ?? "") } : undefined;
-      return { notes: parsed.notes ?? {}, offstage: Array.isArray(parsed.offstage) ? parsed.offstage : [], ...(summary ? { summary } : {}), ...(parsed.timers ? { timers: parsed.timers } : {}) };
+      return { notes: parsed.notes ?? {}, offstage: Array.isArray(parsed.offstage) ? parsed.offstage : [], ...(summary ? { summary } : {}), ...(typeof parsed.lore === "string" ? { lore: parsed.lore } : {}), ...(parsed.timers ? { timers: parsed.timers } : {}) };
     } catch {
       return null;
     }
   }
 
-  /** Put a chat's notes and cast switches back to a saved story (cast members no longer in the cast are skipped). */
-  private restoreStory(chatId: string, story: StoryState): void {
+  /**
+   * Put a chat's notes, cast switches and lore back to a saved story (cast
+   * members no longer in the cast are skipped). Returns the names of lore
+   * notes written since, which are now held back.
+   */
+  private restoreStory(chatId: string, story: StoryState): string[] {
     this.blocks(chatId); // makes sure both notes exist
     const update = this.db.query("UPDATE prompt_blocks SET content = ?, timer = ?, timer_from = ? WHERE chat_id = ? AND kind = 'note' AND title = ?");
     for (const [title, content] of Object.entries(story.notes)) update.run(content, story.timers?.[title]?.length ?? null, story.timers?.[title]?.from ?? null, chatId, title);
     const cast = this.chat(chatId).cast;
     this.setOffstage(chatId, story.offstage.filter((id) => cast.includes(id)));
     if (story.summary) this.db.query("UPDATE chats SET summary_through = ?, summary_hash = ? WHERE id = ?").run(story.summary.through, story.summary.hash, chatId);
+    return story.lore === undefined ? [] : this.restoreLore(chatId, story.lore);
   }
 
   /**
@@ -833,6 +878,167 @@ export class Store {
     const why = raw.trim();
     if (why.length > MAX_WHY) throw new ValidationError(`Keep why it mattered to a line or two (${MAX_WHY} characters at most).`);
     return why;
+  }
+
+  // ------------------------------------------------------------ lore notes
+
+  /** A chat's lore notes, by name (src/lore.ts). */
+  loreNotes(chatId: string): LoreNote[] {
+    return (this.db.query("SELECT * FROM lore WHERE chat_id = ? ORDER BY name COLLATE NOCASE, created_at").all(chatId) as Row[]).map(toLore);
+  }
+
+  loreNote(id: string): LoreNote {
+    const row = this.db.query("SELECT * FROM lore WHERE id = ?").get(id) as Row | null;
+    if (!row) throw new NotFoundError("lore note");
+    return toLore(row);
+  }
+
+  /** A chat's lore notes, each with whether it goes with the next reply and why. */
+  loreView(chatId: string): (LoreNote & LoreWake)[] {
+    const rightNow = rightNowSent(this.blocks(chatId));
+    const notes = this.loreNotes(chatId);
+    const messages = this.lateMessages(chatId, notes);
+    return notes.map((n) => ({ ...n, ...wakeOf(n, messages, rightNow) }));
+  }
+
+  addLore(chatId: string, raw: Row): LoreNote {
+    this.chat(chatId);
+    const fields = this.loreFields(chatId, raw);
+    if (!fields.name) throw new ValidationError("A lore note needs a name: who or what it's about.");
+    const at = now();
+    const id = newId();
+    this.insertLore({ name: fields.name, content: "", cues: [], wake: "cue", stay: DEFAULT_STAY, known: null, ...fields, id, chatId, parked: false, createdAt: at, updatedAt: at });
+    return this.loreNote(id);
+  }
+
+  updateLore(id: string, raw: Row): LoreNote {
+    const note = this.loreNote(id);
+    const fields = this.loreFields(note.chatId, raw, note);
+    if (!Object.keys(fields).length) return note;
+    const next = { ...note, ...fields };
+    // Choosing how it wakes settles it: it's no longer held back.
+    const parked = note.parked && fields.wake === undefined;
+    this.db
+      .query("UPDATE lore SET name = ?, content = ?, cues = ?, wake = ?, stay = ?, known = ?, parked = ?, updated_at = ? WHERE id = ?")
+      .run(next.name, next.content, JSON.stringify(next.cues), next.wake, next.stay, JSON.stringify(next.known), parked ? 1 : 0, now(), id);
+    return this.loreNote(id);
+  }
+
+  deleteLore(id: string): void {
+    this.loreNote(id);
+    this.db.query("DELETE FROM lore WHERE id = ?").run(id);
+  }
+
+  /** Put a note back as it was, under its own id (an undo). If its name was taken meanwhile, it gets a number. */
+  insertLore(note: LoreNote): void {
+    this.chat(note.chatId);
+    const taken = this.loreNotes(note.chatId).map((n) => n.name);
+    this.db
+      .query("INSERT INTO lore (id, chat_id, name, content, cues, wake, stay, known, parked, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(note.id, note.chatId, freeName(note.name, taken), note.content, JSON.stringify(note.cues), note.wake, note.stay, JSON.stringify(note.known), note.parked ? 1 : 0, note.createdAt, note.updatedAt);
+  }
+
+  /** The parts of a lore note in `raw`, checked. `note` is the one being changed. */
+  private loreFields(chatId: string, raw: Row, note?: LoreNote): Partial<Pick<LoreNote, "name" | "content" | "cues" | "wake" | "stay" | "known">> {
+    const out: Partial<LoreNote> = {};
+    if (raw.name !== undefined) {
+      const name = typeof raw.name === "string" ? raw.name.replace(/\s+/g, " ").trim() : "";
+      if (!name) throw new ValidationError("A lore note needs a name: who or what it's about.");
+      if (name.length > 100) throw new ValidationError("That name is too long (100 characters at most).");
+      if (name.includes("/")) throw new ValidationError("A lore note's name can't have a / in it.");
+      if (this.loreNotes(chatId).some((n) => n.id !== note?.id && n.name.toLowerCase() === name.toLowerCase())) throw new ValidationError(`This chat already has a lore note called ${name}.`);
+      out.name = name;
+    }
+    if (raw.content !== undefined) {
+      if (typeof raw.content !== "string") throw new ValidationError("A lore note's text must be text.");
+      const content = raw.content.trim();
+      if (content.length > MAX_LORE) throw new ValidationError(`Keep a lore note short (${MAX_LORE} characters at most). Someone who needs more is better as a card.`);
+      out.content = content;
+    }
+    if (raw.cues !== undefined) {
+      const list = typeof raw.cues === "string" ? raw.cues.split(/[,\n]/) : raw.cues;
+      if (!Array.isArray(list) || list.some((c) => typeof c !== "string")) throw new ValidationError("Cues are words or names, with commas between.");
+      const seen = new Set<string>();
+      const cues = (list as string[]).map((c) => c.replace(/\s+/g, " ").trim()).filter((c) => c && !seen.has(c) && seen.add(c));
+      if (cues.length > MAX_CUES) throw new ValidationError(`${MAX_CUES} cues at most.`);
+      if (cues.some((c) => c.length > 80)) throw new ValidationError("A cue is a word or a short phrase (80 characters at most).");
+      if (cues.some((c) => !/[\p{L}\p{N}]/u.test(c))) throw new ValidationError("A cue needs a letter or a number in it.");
+      out.cues = cues;
+    }
+    if (raw.wake !== undefined) {
+      if (!WAKES.includes(raw.wake as LoreNote["wake"])) throw new ValidationError("A lore note wakes on a cue, is always on, or is off.");
+      out.wake = raw.wake as LoreNote["wake"];
+    }
+    if (raw.stay !== undefined) {
+      if (typeof raw.stay !== "number" || !Number.isInteger(raw.stay) || raw.stay < 1 || raw.stay > MAX_STAY) throw new ValidationError(`A lore note stays 1 to ${MAX_STAY} turns after the last mention.`);
+      out.stay = raw.stay;
+    }
+    if (raw.known !== undefined) {
+      if (raw.known === null || raw.known === "everyone") out.known = raw.known;
+      else {
+        if (!Array.isArray(raw.known) || raw.known.some((c) => typeof c !== "string")) throw new ValidationError("Who knows it is a list of card ids, everyone, or nothing said.");
+        const ids = [...new Set(raw.known as string[])];
+        const cards = this.cardNames();
+        const before = Array.isArray(note?.known) ? note.known : [];
+        if (ids.some((id) => !cards.has(id) && !before.includes(id))) throw new NotFoundError("card");
+        out.known = ids.length ? ids : null;
+      }
+    }
+    return out;
+  }
+
+  /** Keep a chat's lore as it stands now, once per state; returns its hash. */
+  private saveLoreSnapshot(chatId: string): string {
+    const notes = JSON.stringify(this.loreNotes(chatId));
+    const hash = createHash("sha256").update(notes).digest("hex").slice(0, 16);
+    this.db.query("INSERT OR IGNORE INTO lore_snapshots (chat_id, hash, notes) VALUES (?, ?, ?)").run(chatId, hash, notes);
+    return hash;
+  }
+
+  /** A chat's lore as it was saved, or null if there's no such snapshot. */
+  loreSnapshot(chatId: string, hash: string): LoreNote[] | null {
+    const row = this.db.query("SELECT notes FROM lore_snapshots WHERE chat_id = ? AND hash = ?").get(chatId, hash) as { notes: string } | null;
+    return row ? (JSON.parse(row.notes) as LoreNote[]) : null;
+  }
+
+  /**
+   * Put a chat's lore back to a snapshot: changed notes read as they did,
+   * deleted ones come back. Notes written since aren't thrown away, but
+   * they may tell what hasn't happened yet, so they're held back
+   * (`parked`) until you say. Returns their names.
+   */
+  private restoreLore(chatId: string, hash: string): string[] {
+    const saved = this.loreSnapshot(chatId, hash);
+    if (!saved) return [];
+    const ids = new Set(saved.map((n) => n.id));
+    const since = this.loreNotes(chatId).filter((n) => !ids.has(n.id));
+    this.db.query("DELETE FROM lore WHERE chat_id = ?").run(chatId);
+    for (const n of saved) this.insertLore(n);
+    const held = since.filter((n) => n.wake !== "off" && !n.parked);
+    for (const n of since) this.insertLore(held.includes(n) ? { ...n, parked: true } : n);
+    return held.map((n) => n.name);
+  }
+
+  /**
+   * Copy a chat's lore and its snapshots into its branch, under new ids (the
+   * same new id for a note everywhere it appears). Returns each snapshot's
+   * new hash by its old one.
+   */
+  private copyLore(from: string, to: string): Map<string, string> {
+    const ids = new Map<string, string>();
+    const moved = (n: LoreNote): LoreNote => {
+      if (!ids.has(n.id)) ids.set(n.id, newId());
+      return { ...n, id: ids.get(n.id)!, chatId: to };
+    };
+    for (const n of this.loreNotes(from)) this.insertLore(moved(n));
+    const hashes = new Map<string, string>();
+    for (const row of this.db.query("SELECT hash, notes FROM lore_snapshots WHERE chat_id = ?").all(from) as { hash: string; notes: string }[]) {
+      const notes = JSON.stringify((JSON.parse(row.notes) as LoreNote[]).map(moved));
+      const hash = createHash("sha256").update(notes).digest("hex").slice(0, 16);
+      this.db.query("INSERT OR IGNORE INTO lore_snapshots (chat_id, hash, notes) VALUES (?, ?, ?)").run(to, hash, notes);
+      hashes.set(row.hash, hash);
+    }
+    return hashes;
   }
 
   // ------------------------------------------------------------ the story so far
@@ -957,7 +1163,8 @@ export class Store {
    * Branch a chat at one of its messages: a new chat with the messages up to
    * and including it (every version of each), the same cast on and off
    * stage, its own copy of the prompt blocks (notes included, as they are
-   * now) and the chat's macro variables. The original is left as it was.
+   * now), its lore, and the chat's macro variables. The original is left as
+   * it was.
    */
   branchChat(chatId: string, messageId: unknown, rawName?: unknown): Chat {
     if (typeof messageId !== "string") throw new ValidationError("Say which message to branch from.");
@@ -977,6 +1184,7 @@ export class Store {
       const insertBlock = this.db.query("INSERT INTO prompt_blocks (id, chat_id, kind, card_id, field_id, title, content, role, enabled, depth, position, nudge, timer, timer_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       for (const b of blocks) insertBlock.run(newId(), id, b.kind as string, (b.card_id as string | null) ?? null, (b.field_id as string | null) ?? null, b.title as string, b.content as string, b.role as string, b.enabled as number, (b.depth as number | null) ?? null, b.position as number, (b.nudge as number) ?? 0, (b.timer as number | null) ?? null, (b.timer_from as number | null) ?? null);
       this.db.query("INSERT INTO macro_vars (scope, key, value) SELECT ?, key, value FROM macro_vars WHERE scope = ?").run(id, chatId);
+      const loreHashes = this.copyLore(chatId, id);
       // The kept texts from before each tightening, so the branch can undo them too.
       const tightenings = this.db.query("SELECT label, before, after, created_at FROM prompt_history WHERE target = ? ORDER BY rowid").all(`tighten:${chatId}`) as { label: string; before: string; after: string; created_at: string }[];
       const insertTightening = this.db.query("INSERT INTO prompt_history (id, chat_id, target, label, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
@@ -987,7 +1195,7 @@ export class Store {
       );
       for (const r of messages) {
         // The branch's last message is its latest: its story is the branch's own notes now.
-        const story = r.seq === seq ? null : ((r.story as string | null) ?? null);
+        const story = r.seq === seq ? null : withLore((r.story as string | null) ?? null, loreHashes);
         insertMessage.run(newId(), id, r.seq as number, r.role as string, r.author as string, r.swipes as string, r.reasonings as string, r.swipe_index as number, r.profile_id as string, r.model as string, r.created_at as string, (r.edited_at as string | null) ?? null, story);
       }
       // Memories of the messages it keeps go with it.
@@ -997,7 +1205,7 @@ export class Store {
       }
       // Copied as they are now; then, if they were saved at that message, as they stood there.
       const story = this.storyAt(messageId);
-      if (story) this.restoreStory(id, story);
+      if (story) this.restoreStory(id, { ...story, lore: story.lore && loreHashes.get(story.lore) });
       this.pullTimersBack(id);
       this.dropSummaryPast(id, seq);
     })();
@@ -1010,15 +1218,17 @@ export class Store {
    * message itself stays. The chat's notes and who's offstage go
    * back to how they stood at that message, when they were saved there
    * (messages from before they were saved leave them as they are). Returns
-   * how many went, and whether the story went back too.
+   * how many went, whether the story went back too, and the lore notes that
+   * were written after that message (kept, but held back).
    */
-  rewindChat(chatId: string, messageId: unknown): { removed: number; storyRestored: boolean } {
+  rewindChat(chatId: string, messageId: unknown): { removed: number; storyRestored: boolean; loreParked: string[] } {
     if (typeof messageId !== "string") throw new ValidationError("Say which message to rewind to.");
     const m = this.message(messageId);
     if (m.chatId !== chatId) throw new NotFoundError("message");
     const seq = (this.db.query("SELECT seq FROM messages WHERE id = ?").get(messageId) as { seq: number }).seq;
     const story = this.storyAt(messageId);
     let removed = 0;
+    let loreParked: string[] = [];
     this.db.transaction(() => {
       // The cut messages leave the chat, but a copy is kept for the story export (src/export.ts).
       const cut = this.db.query("SELECT * FROM messages WHERE chat_id = ? AND seq > ? ORDER BY seq").all(chatId, seq) as Row[];
@@ -1026,14 +1236,14 @@ export class Store {
       removed = this.db.query("DELETE FROM messages WHERE chat_id = ? AND seq > ?").run(chatId, seq).changes;
       // Memories of what's gone go too.
       this.db.query("DELETE FROM memories WHERE chat_id = ? AND seq > ?").run(chatId, seq);
-      if (story && removed) this.restoreStory(chatId, story);
+      if (story && removed) loreParked = this.restoreStory(chatId, story);
       this.pullTimersBack(chatId);
       this.dropSummaryPast(chatId, seq);
       // It's the latest again: its story is the chat's own notes from here on.
       this.db.query("UPDATE messages SET story = NULL WHERE id = ?").run(messageId);
     })();
     if (removed) this.touch(chatId);
-    return { removed, storyRestored: Boolean(story && removed) };
+    return { removed, storyRestored: Boolean(story && removed), loreParked };
   }
 
   deleteMessage(id: string): void {
@@ -1110,7 +1320,7 @@ function toMessage(r: Row): Message {
 
 function toBlock(r: Row, mainPrompt: string, offstage: Set<string>): PromptBlock {
   const kind = r.kind as BlockKind;
-  const title = kind === "main" ? "Main prompt" : kind === "history" ? "Chat history" : kind === "field" ? (r.field_title as string) : kind === "memories" ? MEMORIES_TITLE : (r.title as string);
+  const title = kind === "main" ? "Main prompt" : kind === "history" ? "Chat history" : kind === "field" ? (r.field_title as string) : kind === "memories" ? MEMORIES_TITLE : kind === "lore" ? LORE_TITLE : (r.title as string);
   const content = kind === "main" ? mainPrompt : kind === "field" ? (r.field_content as string) : kind === "text" || kind === "note" ? (r.content as string) : "";
   return {
     id: r.id as string,
@@ -1165,6 +1375,51 @@ function toMemory(r: Row, message: Row | undefined): Memory {
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
+}
+
+function toLore(r: Row): LoreNote {
+  return {
+    id: r.id as string,
+    chatId: r.chat_id as string,
+    name: r.name as string,
+    content: r.content as string,
+    cues: JSON.parse(r.cues as string) as string[],
+    wake: r.wake as LoreNote["wake"],
+    stay: r.stay as number,
+    known: JSON.parse(r.known as string) as LoreNote["known"],
+    parked: r.parked === 1,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+/** What "Right now" sends, for waking lore: "" while it's switched off or its timer has run out. */
+function rightNowSent(blocks: PromptBlock[]): string {
+  const note = blocks.find((b) => b.kind === "note" && b.title === NOW_NOTE);
+  return note?.enabled && !ranOut(note) ? note.content : "";
+}
+
+/** A message's saved story with its lore snapshot's hash swapped for the branch's. */
+function withLore(story: string | null, hashes: Map<string, string>): string | null {
+  if (!story) return null;
+  try {
+    const parsed = JSON.parse(story) as StoryState;
+    if (!parsed.lore) return story;
+    const { lore, ...rest } = parsed;
+    const hash = hashes.get(lore);
+    return JSON.stringify(hash ? { ...rest, lore: hash } : rest);
+  } catch {
+    return story;
+  }
+}
+
+/** "Orla", or "Orla (2)" and on when that's taken. */
+function freeName(name: string, taken: string[]): string {
+  const used = new Set(taken.map((t) => t.toLowerCase()));
+  if (!used.has(name.toLowerCase())) return name;
+  let n = 2;
+  while (used.has(`${name} (${n})`.toLowerCase())) n++;
+  return `${name} (${n})`;
 }
 
 function checkRecall(value: unknown): Recall {

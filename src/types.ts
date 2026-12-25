@@ -133,6 +133,8 @@ export interface StoryState {
   summary?: { through: number; hash: string };
   /** The notes' turn timers, by title: only notes that had one. */
   timers?: Record<string, { length: number; from: number }>;
+  /** The chat's lore notes as they stood: the hash of a row in lore_snapshots (missing in stories saved before lore). */
+  lore?: string;
 }
 
 /** App-wide settings. */
@@ -189,9 +191,45 @@ export interface Background {
  * deleted, and an empty one sends nothing. `memories` is "What comes to
  * mind": its text is written from the chat's bookmarked memories
  * (src/memories.ts), so it's placed and switched like any block but not
- * typed in.
+ * typed in. `lore` is the same for the chat's lore notes that are awake
+ * (src/lore.ts).
  */
-export type BlockKind = "main" | "text" | "field" | "history" | "note" | "memories";
+export type BlockKind = "main" | "text" | "field" | "history" | "note" | "memories" | "lore";
+
+/**
+ * A lore note: a few lines about someone or something, sent only when it
+ * comes up (src/lore.ts).
+ */
+export interface LoreNote {
+  id: string;
+  chatId: string;
+  /** What it's about. It's a cue too, and no two notes of a chat share one. */
+  name: string;
+  content: string;
+  /** Other words that wake it. */
+  cues: string[];
+  /** Wakes on a cue, always on (by hand), or off. */
+  wake: "cue" | "on" | "off";
+  /** How many turns it stays after the last mention. */
+  stay: number;
+  /** Who knows it: these cards only, everyone, or null when it doesn't say. */
+  known: string[] | "everyone" | null;
+  /** Held back (never sent, whatever `wake` says): a rewind or branch went back to before it was written. Setting `wake` lets it go again. */
+  parked: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Whether a lore note goes with the next reply, and what woke it. */
+export interface LoreWake {
+  awake: boolean;
+  by: "hand" | "message" | "right now" | null;
+  /** The word that woke it, and the message it's in. */
+  cue: string | null;
+  messageId: string | null;
+  /** How many more replies it goes with if nothing mentions it again. */
+  left: number | null;
+}
 
 /** How a bookmarked memory comes back: not at all, its line, or its line and the moment word for word. */
 export type Recall = "off" | "on" | "full";

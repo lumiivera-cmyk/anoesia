@@ -204,3 +204,20 @@ test("a database at 14 gets turn timers (15): its blocks are sent every time, as
   expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
   db.close();
 });
+
+test("a database at 15 gets lore notes (16): their table, and blocks of any kind, keeping its blocks", () => {
+  const file = path();
+  const old = openDatabase(file);
+  old.exec(`
+    INSERT INTO chats (id, name, created_at, updated_at) VALUES ('c', 'Old', 'x', 'x');
+    INSERT INTO prompt_blocks (id, chat_id, kind, title, content, role, depth, position, nudge, timer, timer_from) VALUES ('n', 'c', 'text', 'Pace', 'Short.', 'user', 0, 1, 1, 2, 7);
+    DROP TABLE lore; DROP TABLE lore_snapshots; PRAGMA user_version = 15;
+  `);
+  old.close();
+  const db = openDatabase(file);
+  expect(tables(db)).toContain("lore");
+  expect(db.query("SELECT id, title, content, role, depth, nudge, timer, timer_from FROM prompt_blocks").all()).toEqual([{ id: "n", title: "Pace", content: "Short.", role: "user", depth: 0, nudge: 1, timer: 2, timer_from: 7 }]);
+  db.exec("INSERT INTO prompt_blocks (id, chat_id, kind, title, position) VALUES ('l', 'c', 'lore', 'Lore', 2)");
+  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
+  db.close();
+});

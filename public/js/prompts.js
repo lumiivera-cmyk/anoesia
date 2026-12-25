@@ -114,6 +114,7 @@ function sourceLine(b, movedOut) {
   if (b.kind === "text") return `this chat's own${timed}`;
   if (b.kind === "note") return `this chat's note · ${isEmpty(b) ? "empty, not sent" : timed ? timed.slice(3) : (NOTE_HINTS[b.title] ?? "this chat only")}`;
   if (b.kind === "memories") return `this chat's bookmarked memories · ${isEmpty(b) ? "none on, not sent" : "written from the scene menu"}`;
+  if (b.kind === "lore") return `this chat's lore notes · ${isEmpty(b) ? "none awake, not sent" : "the ones awake for the next reply"}`;
   if (b.kind === "field") {
     const card = cardById(b.cardId);
     const state = isHeld(b) ? " · offstage in this chat, not sent" : isEmpty(b) ? " · empty, not sent" : "";
@@ -167,6 +168,7 @@ function blockIcon(b) {
   if (b.kind === "main") return `<span class="bicon" aria-hidden="true">${icon.main()}</span>`;
   if (b.kind === "text" || b.kind === "note") return `<span class="bicon" aria-hidden="true">${icon.text()}</span>`;
   if (b.kind === "memories") return `<span class="bicon" aria-hidden="true">${icon.bookmark(18)}</span>`;
+  if (b.kind === "lore") return `<span class="bicon" aria-hidden="true">${icon.lore(18)}</span>`;
   return "";
 }
 
@@ -209,14 +211,15 @@ function folderHtml(u) {
 /** An open block: its text, editable right here, and its actions. */
 function bodyHtml(b) {
   const id = `text-${b.id}`;
-  if (b.kind === "memories") {
+  if (b.kind === "memories" || b.kind === "lore") {
+    const isLore = b.kind === "lore";
     const placeLabel = b.depth === null ? "put it inside the chat history" : "take it out of the chat history";
     return `<div class="bbody" data-body="${b.id}">
     <label class="sr" for="${id}">${escapeHtml(blockName(b))}, as sent</label>
-    <textarea id="${id}" class="sunk btext" readonly placeholder="No memories on for anyone onstage. Bookmark one from a message's actions.">${escapeHtml(b.content)}</textarea>
+    <textarea id="${id}" class="sunk btext" readonly placeholder="${isLore ? "No lore awake. A note wakes when its name or a cue word comes up." : "No memories on for anyone onstage. Bookmark one from a message's actions."}">${escapeHtml(b.content)}</textarea>
     <div class="bactions">
       <button type="button" class="btn ghost press" data-place="${b.id}">${placeLabel}</button>
-      <span class="meta src-note">written from this chat's memories · change them in the scene menu</span><span class="grow"></span>
+      <span class="meta src-note">written from this chat's ${isLore ? "lore notes" : "memories"} · change them in the scene menu</span><span class="grow"></span>
     </div>
   </div>`;
   }

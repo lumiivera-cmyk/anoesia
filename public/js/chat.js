@@ -438,7 +438,7 @@ async function act(what, m, article, opener) {
       body: [
         after === 1 ? "The message after this one leaves the chat for good (a copy stays in the story export)." : `The ${after} messages after this one leave the chat for good, with all their versions (a copy stays in the story export).`,
         m.storySaved
-          ? "The chat\u2019s notes and who\u2019s onstage go back to how they were at this message."
+          ? "The chat\u2019s notes, lore and who\u2019s onstage go back to how they were at this message. Lore written since is kept, but held back."
           : "This message is from before notes were saved with each message, so the notes and cast stay as they are now. Check \u201cRight now\u201d if the story moved on after this point.",
       ],
       confirm: "rewind",
@@ -451,6 +451,7 @@ async function act(what, m, article, opener) {
     if (!ok) return;
     const view = await attempt(() => api("POST", `/api/chats/${state.chatId}/rewind`, { messageId: m.id }));
     if (view) await refresh();
+    if (view) tellHeld(view.loreParked);
     return;
   }
   if (what === "prev" || what === "next") {
@@ -468,6 +469,12 @@ async function branchFrom(m) {
   await loadState();
   await openChat(view.chat.id);
   go(`#/chat/${view.chat.id}`);
+  tellHeld(view.loreParked);
+}
+
+/** After a rewind or branch: say which lore notes were written later, so they're held back. */
+function tellHeld(names) {
+  if (names?.length) showError(`Held back, because ${names.length === 1 ? "it was" : "they were"} written after this point: ${names.join(", ")}. You can use ${names.length === 1 ? "it" : "them"} anyway in the scene menu, under Lore.`);
 }
 
 function openMessageMenu(m, article) {

@@ -8,6 +8,7 @@
  *   chats/<chat>/blocks/<block>       a block on the chat's prompts page (its notes too)
  *   chats/<chat>/cast                 who's onstage and offstage, one "Name: onstage" line each
  *   chats/<chat>/memories/<n>         a bookmarked memory's line about why it mattered (its passage: <n>/passage, read only)
+ *   chats/<chat>/lore/<name>          a lore note: its cues and who knows it, then the note
  *   agent/index.md                    the agent's notes, read at the start of every session
  *   agent/personality.md              how it talks
  *   agent/notes/...                   drafts and anything else it keeps
@@ -21,10 +22,11 @@
 
 import { AgentStore } from "./agentstore.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
+import { loreText, parseLoreText } from "./lore.ts";
 import { heldBack } from "./prompt.ts";
 import type { Store } from "./store.ts";
 import { type Timer, checkTimer, parseTimer, ranOut, timerText } from "./turns.ts";
-import type { AgentEdit, Card, Chat, Memory, PromptBlock } from "./types.ts";
+import type { AgentEdit, Card, Chat, LoreNote, Memory, PromptBlock } from "./types.ts";
 
 /** One line of a listing. */
 export interface Entry {
@@ -140,6 +142,23 @@ export class Workspace {
     const who = memory.holders.map((id) => cards.get(id) ?? id).join(" and ");
     const recall = memory.recall === "off" ? "off" : memory.recall === "full" ? "on, with the passage" : "on";
     return `${who} · message ${at + 1} · ${recall}${memory.intact ? "" : " · the message has changed since"}`;
+  }
+
+  /** A lore note as text (src/lore.ts). */
+  private loreValue(note: LoreNote): string {
+    return loreText(note, new Map(this.store.cards().map((c) => [c.id, c.name])));
+  }
+
+  /** Read a lore note's text. "Known by" names cards; the chat's cast wins when two share a name. */
+  private loreInput(chatId: string, text: string, note?: LoreNote): Row {
+    const cast = this.store.chat(chatId).cast;
+    const cards = this.store.cards().sort((a, b) => Number(cast.includes(b.id)) - Number(cast.includes(a.id)));
+    // A card that's gone still counts among those who knew, by its id.
+    const before = Array.isArray(note?.known) ? note.known : [];
+    const fields = parseLoreText(text, (name) => (cards.find((c) => c.id === name) ?? cards.find((c) => norm(c.name) === norm(name)))?.id ?? before.find((id) => id === name));
+    // A held back note reads as off; leaving that line alone leaves it held back.
+    if (note?.parked && fields.wake === "off") delete fields.wake;
+    return fields;
   }
 
   /** A message's reasoning for each of its versions ("" where there was none). */
@@ -322,6 +341,18 @@ export class Workspace {
       }
       return { path: base, key: `memory:${memory.id}`, value: memory.why, readOnly: "Only the person bookmarks or removes memories. Write why it mattered here." };
     }
+    if (root === "chats" && a && b === "lore" && c && rest.length === 0) {
+      const chat = this.findChat(a);
+      const notes = this.store.loreNotes(chat.id);
+      const note = notes.find((n) => n.id === c) ?? notes.find((n) => norm(n.name) === norm(c));
+      if (note) return { path: `chats/${chat.name}/lore/${note.name}`, key: `lore:${note.id}`, value: this.loreValue(note), remove: () => this.removeLore(note.id) };
+      return {
+        path: `chats/${chat.name}/lore/${c}`,
+        key: "",
+        value: null,
+        create: (text) => ({ key: `lore:${this.store.addLore(chat.id, { ...this.loreInput(chat.id, text), name: c }).id}`, meta: null }),
+      };
+    }
     if (root === "chats" && a && b === "layout" && !c) {
       const chat = this.findChat(a);
       return {
@@ -349,6 +380,10 @@ export class Workspace {
         const key = block.kind === "main" ? "main" : block.kind === "field" ? `field:${block.fieldId}` : `block:${block.id}`;
         if (block.kind === "memories") {
           const fixed = `${hit.name} is written from the chat's bookmarked memories: edit their lines under chats/${chat.name}/memories/. Move it or switch it off in the layout.`;
+          return { path: `chats/${chat.name}/blocks/${hit.name}`, key: "", value: block.content, readOnly: fixed, fixed };
+        }
+        if (block.kind === "lore") {
+          const fixed = `${hit.name} is written from the lore notes that are awake: edit them under chats/${chat.name}/lore/. Move it or switch it off in the layout.`;
           return { path: `chats/${chat.name}/blocks/${hit.name}`, key: "", value: block.content, readOnly: fixed, fixed };
         }
         return {
@@ -422,6 +457,7 @@ export class Workspace {
           { path: `chats/${chat.name}/blocks/`, note: "its prompt, block by block, with its notes (Story so far, Right now, Who knows what)" },
           { path: `chats/${chat.name}/layout`, note: "every block in the order sent: on or off, role, depth. Edit it to switch, move or place them" },
           { path: `chats/${chat.name}/memories/`, note: `${this.store.memories(chat.id).length} bookmarked memories, sent in What comes to mind while on` },
+          { path: `chats/${chat.name}/lore/`, note: `${this.store.loreNotes(chat.id).length} lore notes, sent in Lore only while they come up` },
           { path: `chats/${chat.name}/cast`, note: `onstage: ${names(chat.cast.filter((id) => !chat.offstage.includes(id)))}; offstage: ${names(chat.offstage)}` },
           { path: `agent/chats/${chat.name}/`, note: "your folder for this chat" },
         ];
@@ -454,6 +490,12 @@ export class Workspace {
           note: `${this.memoryLine(chat, memory)}: ${memory.why.trim() ? preview(memory.why) : "no line yet"} · passage: ${preview(memory.quote, 50)}`,
         }));
       }
+      if (parts.length === 3 && b === "lore") {
+        return this.store.loreView(chat.id).map((n) => {
+          const state = n.parked ? "held back: the story went back to before it was written (set Wake to use it)" : n.wake === "off" ? "off" : n.wake === "on" ? "always on" : n.awake ? `awake: "${n.cue}"${n.by === "right now" ? " is in Right now" : `, ${n.left} more turn${n.left === 1 ? "" : "s"}`}` : "asleep";
+          return { path: `chats/${chat.name}/lore/${n.name}`, note: `${state}${n.cues.length ? ` · cues: ${n.cues.join(", ")}` : ""} · ${n.content ? preview(n.content) : "empty"}` };
+        });
+      }
       if (parts.length === 4 && b === "memories") {
         const { memory, number } = this.findMemory(chat.id, parts[3]!);
         const base = `chats/${chat.name}/memories/${number}`;
@@ -468,7 +510,7 @@ export class Workspace {
           if (block.kind === "history") return { path: `chats/${chat.name}/messages/`, note: "the chat history goes here" };
           const name = this.blockNames(chat.id).find((x) => x.block.id === block.id)!.name;
           const where = block.depth === null ? "" : `, depth ${block.depth}`;
-          const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : block.kind === "memories" ? "written from the chat's memories" : "this chat's own";
+          const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : block.kind === "memories" ? "written from the chat's memories" : block.kind === "lore" ? "written from the chat's lore notes" : "this chat's own";
           const held = heldBack(block, cards) ? ", not sent: its card is offstage" : "";
           return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${timerNote(block)}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${held}` };
         });
@@ -544,7 +586,7 @@ export class Workspace {
     if (target.value === null) {
       if (!target.create) throw new ValidationError(target.readOnly ?? `${target.path} can't be created.`);
       const made = target.create(text);
-      return this.agent.addEdit({ ...ctx, path: target.path, target: made.key, before: null, after: text, meta: made.meta });
+      return this.agent.addEdit({ ...ctx, path: target.path, target: made.key, before: null, after: this.valueOf(made.key) ?? text, meta: made.meta });
     }
     if (target.key.startsWith("message:") && text.trim() === "") throw new ValidationError("A message can't be empty.");
     this.setValue(target.key, text);
@@ -637,6 +679,13 @@ export class Workspace {
         return null;
       }
     }
+    if (kind === "lore") {
+      try {
+        return this.loreValue(this.store.loreNote(id!));
+      } catch {
+        return null;
+      }
+    }
     throw new ValidationError(`Unknown change target ${key}.`);
   }
 
@@ -663,6 +712,10 @@ export class Workspace {
     else if (kind === "layout") this.setLayoutText(id!, text);
     else if (kind === "file") this.agent.writeFile(rest, text);
     else if (kind === "memory") this.store.updateMemory(id!, { why: text });
+    else if (kind === "lore") {
+      const note = this.store.loreNote(id!);
+      this.store.updateLore(id!, this.loreInput(note.chatId, text, note));
+    }
     else throw new ValidationError(`Unknown change target ${key}.`);
   }
 
@@ -677,6 +730,12 @@ export class Workspace {
     const timer = this.store.timer(blockId);
     this.store.deleteBlock(blockId);
     return { chatId: row.chat_id, title: row.title, role: row.role, enabled: row.enabled, depth: row.depth, position: row.position, nudge: row.nudge, timer };
+  }
+
+  private removeLore(id: string): Record<string, unknown> {
+    const note = this.store.loreNote(id);
+    this.store.deleteLore(id);
+    return { note };
   }
 
   /** Put back something deleted, under its old id. */
@@ -704,6 +763,9 @@ export class Workspace {
         (meta.nudge as number | undefined) ?? 0,
       );
       this.store.setTimer(id!, (meta.timer as Timer | undefined) ?? null);
+    } else if (kind === "lore" && meta) {
+      this.store.insertLore(meta.note as LoreNote);
+      if (this.valueOf(key) !== text) this.setValue(key, text);
     } else throw new ValidationError("That can't be put back: what held it is gone.");
   }
 
@@ -714,6 +776,7 @@ export class Workspace {
     if (kind === "file") return (this.agent.deleteFile(rest), null);
     if (kind === "field") return this.removeField(id!);
     if (kind === "block") return this.removeBlock(id!);
+    if (kind === "lore") return this.removeLore(id!);
     throw new ValidationError("That can't be removed.");
   }
 

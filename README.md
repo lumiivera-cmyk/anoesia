@@ -24,6 +24,18 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   switch them off), sent under their title as a heading, and nothing at all
   while empty. Edit them from the scene menu, one tap each. Cards describe
   who someone is; story state belongs here.
+- **Lore notes** ("Lore" in the scene menu), for whoever and whatever only
+  matters sometimes: a supporting character, a place, a birthday. A note is
+  a name and a few lines. It isn't sent until its name or one of its cue
+  words comes up in the messages or in "Right now"; then it stays for 5
+  turns after the last mention (yours to change, per note). A note can also
+  be always on, or off, by hand, and each one says why it's awake. A cue
+  with a capital only matches with its capital, so a character called Hope
+  isn't woken by "I hope so". "Who knows it" tells the narrator which
+  characters know: everyone, only some, or not said. Rewinding and
+  branching put the notes back as they stood; ones written later are kept
+  but held back until you say. Lore is what's true now; a bookmarked memory
+  is how a moment felt to someone.
 - **Story so far**, a third chat note, stands in for older messages. The
   latest 50 go word for word; older ones are folded in, 20 or more at a
   time, as what changed and what's still raw rather than a play-by-play.
@@ -81,7 +93,7 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   profile (Settings → Connections → the agent), so it can be a tool-calling
   model while another writes replies. It sees Anoesia as paths:
   `cards/<card>/<field>`, `prompt/main`, `chats/<chat>/messages/<n>`,
-  `chats/<chat>/blocks/<block>` (the chat's notes too), `chats/<chat>/cast`
+  `chats/<chat>/blocks/<block>` (the chat's notes too), `chats/<chat>/lore/<note>`, `chats/<chat>/cast`
   (one "Name: onstage" or "Name: offstage" line each, to read or flip), and its own files under `agent/`
   (`index.md`, read at the start of every session; `personality.md`;
   `notes/` for drafts; `chats/<chat>/` for each chat). Its tools: list, read,
@@ -141,7 +153,7 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   reorders its folder in every chat.
 
 A new chat's prompt starts as: main prompt, each cast card's fields in cast
-order, the chat's two notes, then the chat. A card you add to the cast later
+order, the chat's notes, its lore and memories, then the chat. A card you add to the cast later
 lands just before the notes and the chat history.
 
 ## Running it

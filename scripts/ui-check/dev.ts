@@ -75,7 +75,11 @@ if (!process.env.EMPTY) {
   // Bo offstage, and one of the two notes filled, so both states show.
   await call("PATCH", `/api/chats/${chat.id}`, { offstage: [id("Bo")] });
   const now = (await call("GET", `/api/chats/${chat.id}/blocks`)).find((b: any) => b.title === "Right now");
-  await call("PATCH", `/api/blocks/${now.id}`, { content: "The green room, an hour before doors. Ada is icing her wrist." });
+  await call("PATCH", `/api/blocks/${now.id}`, { content: "The green room, an hour before Doors. Ada is icing her wrist." });
+  // Lore: one awake from Right now, one asleep, one always on.
+  await call("POST", `/api/chats/${chat.id}/lore`, { name: "Doors", content: "Doors open at eight. The side entrance stays locked until then.", cues: ["side entrance"] });
+  await call("POST", `/api/chats/${chat.id}/lore`, { name: "Orla", content: "Runs the ferry. Owes Ada a favour.", cues: ["ferry", "Pier Nine"], known: [id("Ada")] });
+  await call("POST", `/api/chats/${chat.id}/lore`, { name: "The wrist", content: "Sprained on the last tour. Ada tells people it's fine.", wake: "on" });
   await call("POST", "/api/chats", { name: "Night market", cast: [id("The Night Market"), me.id, id("Bo")] });
   // A background photo, if you point PHOTO at one (none are in the repo).
   if (process.env.PHOTO) {

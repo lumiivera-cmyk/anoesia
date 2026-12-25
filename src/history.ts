@@ -10,7 +10,7 @@
 
 import type { Database } from "bun:sqlite";
 import { newId } from "./errors.ts";
-import type { Card, Chat, PromptBlock } from "./types.ts";
+import type { Card, Chat, LoreNote, PromptBlock } from "./types.ts";
 
 type Props = Record<string, unknown>;
 
@@ -65,6 +65,18 @@ export class PromptHistory {
       if (!Object.keys(was).length) return;
     }
     this.add({ chatId: b.chatId, target: `block:${b.id}`, label, before: was, after: now });
+  }
+
+  /** A lore note made (before null), removed (after null) or changed. */
+  lore(before: LoreNote | null, after: LoreNote | null, cardName: (id: string) => string): void {
+    const n = (before ?? after)!;
+    const view = (x: LoreNote): Props => ({ name: x.name, content: x.content, cues: x.cues, wake: x.wake, stay: x.stay, known: Array.isArray(x.known) ? x.known.map(cardName) : x.known });
+    let [was, now]: [Props | null, Props | null] = [before && view(before), after && view(after)];
+    if (was && now) {
+      [was, now] = changed(was, now);
+      if (!was) return;
+    }
+    this.add({ chatId: n.chatId, target: `lore:${n.id}`, label: `Lore / ${n.name}`, before: was, after: now });
   }
 
   /** The blocks' order, as a list of their labels. */
