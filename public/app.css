@@ -466,6 +466,11 @@ dialog.scene-menu{width:340px;padding:6px;max-height:min(80dvh,600px);overflow:a
 .scene-menu .switch,.scene-menu .switch:hover{width:46px;height:28px;padding:0;border-radius:14px;display:block;background:var(--switch-off-bg)}
 .scene-menu .switch[aria-checked="true"],.scene-menu .switch[aria-checked="true"]:hover{background:var(--blue)}
 /* The story so far: its reach and controls, under its note */
+/* the turn timer: how many replies a block is sent with (js/timer.js) */
+.timer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:var(--fs-xs)}
+.timer .select-well{border-radius:10px}
+.timer select{min-height:var(--hit);padding:0 34px 0 12px;font-size:var(--fs-sm);color:var(--ink-1)}
+.timer .btn{width:auto;min-height:var(--hit);padding:0 10px;font-size:var(--fs-sm);color:var(--ink-1)}
 .sc-sum{display:flex;flex-direction:column;gap:6px}
 .sc-sum p{margin:0}
 .sc-sum-line{font-size:var(--fs-xs);line-height:18px;color:var(--ink-3)}

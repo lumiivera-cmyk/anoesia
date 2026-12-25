@@ -29,6 +29,8 @@
  * the same way; its text is the chat's bookmarked memories
  * (src/memories.ts), filled in by the store.
  *
+ * A block with a turn timer (src/turns.ts) is left out once it has run out.
+ *
  * The story so far stands in for the messages it covers (src/summary.ts):
  * while it's switched on and has text, the messages up to
  * `summaryThrough` are left out of the history. Macros still see the whole
@@ -39,14 +41,18 @@ import { fillMacros, type MacroEnv } from "./macros.ts";
 import { hasVisual, shortenVisuals } from "../public/js/visuals.js";
 import { latestUserPost } from "./nudges.ts";
 import { SUMMARY_NOTE } from "./summary.ts";
+import { ranOut } from "./turns.ts";
 import type { Card, ChatMessage, Message, PromptBlock } from "./types.ts";
 
 export { listNames } from "./macros.ts";
 
 export const DEFAULT_MAIN_PROMPT = `This is a roleplay between {{user}} and you, the narrator. You write the world and everyone in it: {{cast}}. {{user}} is written only by the user: never write their words, actions or thoughts.`;
 
+/** The chat note that can have a turn timer: the others always hold. */
+export const NOW_NOTE = "Right now";
+
 /** The chat notes every chat has, in the order a new chat gets them. */
-export const CHAT_NOTES = ["Story so far", "Right now", "Who knows what"] as const;
+export const CHAT_NOTES = ["Story so far", NOW_NOTE, "Who knows what"] as const;
 
 /** Whether a block is left out because its card is offstage: every field but the Description. */
 export function heldBack(block: PromptBlock, cards: Map<string, Card>): boolean {
@@ -145,7 +151,7 @@ export function assemblePrompt(input: PromptInput): AssembledPrompt {
   };
 
   const blockItem = (b: PromptBlock): Item | null => {
-    if (!b.enabled || b.kind === "history" || !b.content.trim() || heldBack(b, input.cards)) return null;
+    if (!b.enabled || b.kind === "history" || !b.content.trim() || ranOut(b) || heldBack(b, input.cards)) return null;
     if (b.kind === "note" || b.kind === "memories") return { label: b.title, source: `block:${b.id}`, role: b.role, text: `## ${b.title}\n\n${b.content.trim()}`, depth: b.depth ?? undefined };
     if (b.kind === "field") {
       const card = input.cards.get(b.cardId ?? "");

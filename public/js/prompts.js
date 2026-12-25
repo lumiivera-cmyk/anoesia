@@ -21,6 +21,7 @@ import { $, api, approxTokens, attempt, cardById, escapeHtml, fitText, fmt, gem,
 import { macroBarHtml, unknownNote, wireMacroBar } from "./editor.js";
 import { icon } from "./icons.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
+import { canBeTimed, ranOut, timerAsked, timerHtml, timerLine } from "./timer.js";
 
 let blocks = [];
 let preview = null;
@@ -81,7 +82,9 @@ const inHistory = () => blocks.filter((b) => b.depth !== null && b.kind !== "his
 const isEmpty = (b) => b.kind !== "history" && !b.content.trim();
 /** A field of an offstage card, other than its Description: kept here, not sent (src/prompt.ts heldBack). */
 const isHeld = (b) => b.kind === "field" && b.offstage && cardById(b.cardId)?.fields.find((f) => f.id === b.fieldId)?.key !== "description";
-const tokens = (b) => (b.enabled && !isEmpty(b) && !isHeld(b) ? approxTokens(b.content) : 0);
+/** Not sent although it's on: its card is offstage, or its timer has run out. */
+const isPaused = (b) => isHeld(b) || ranOut(b);
+const tokens = (b) => (b.enabled && !isEmpty(b) && !isPaused(b) ? approxTokens(b.content) : 0);
 /** What each chat note is for. */
 const NOTE_HINTS = { "Right now": "where the story stands", "Who knows what": "one line per secret" };
 
@@ -107,8 +110,9 @@ function kindLine(card) {
 
 function sourceLine(b, movedOut) {
   if (b.kind === "main") return "main prompt · shared by every chat";
-  if (b.kind === "text") return "this chat's own";
-  if (b.kind === "note") return `this chat's note · ${isEmpty(b) ? "empty, not sent" : (NOTE_HINTS[b.title] ?? "this chat only")}`;
+  const timed = timerLine(b) && !isEmpty(b) ? ` · ${b.timer === 1 && !ranOut(b) ? "next reply only" : timerLine(b)}` : "";
+  if (b.kind === "text") return `this chat's own${timed}`;
+  if (b.kind === "note") return `this chat's note · ${isEmpty(b) ? "empty, not sent" : timed ? timed.slice(3) : (NOTE_HINTS[b.title] ?? "this chat only")}`;
   if (b.kind === "memories") return `this chat's bookmarked memories · ${isEmpty(b) ? "none on, not sent" : "written from the scene menu"}`;
   if (b.kind === "field") {
     const card = cardById(b.cardId);
@@ -171,7 +175,7 @@ function blockHtml(b, { movedOut = false, inFolder = false } = {}) {
   const title = b.kind === "field" ? (movedOut && card ? `${card.name} · ${fieldTitle(b)}` : fieldTitle(b)) : b.title;
   const name = blockName(b);
   const isOpen = open.has(b.id);
-  const tok = tokChip(tokens(b), isEmpty(b) || isHeld(b));
+  const tok = tokChip(tokens(b), isEmpty(b) || isPaused(b));
   const src = sourceLine(b, movedOut);
   const snippet = inFolder && !isOpen && !isEmpty(b) ? `<div class="snippet">${escapeHtml(b.content.trim().split("\n")[0])}</div>` : "";
   const head = isPhone()
@@ -179,7 +183,7 @@ function blockHtml(b, { movedOut = false, inFolder = false } = {}) {
        <div class="l2">${roleButton(b)}${tok}<span class="grow"></span>${chev(b.id, isOpen, name)}</div>`
     : `<div class="bhead">${blockIcon(b)}<button type="button" class="btitle" data-toggle="${b.id}" aria-expanded="${isOpen}"><span class="t">${escapeHtml(title)}</span><span class="src">${escapeHtml(src)}</span></button>
        ${roleButton(b)}${tok}${switchButton(b.id, b.enabled, name)}${chev(b.id, isOpen, name)}</div>`;
-  return `<div class="raised blk${isPhone() ? " prow" : ""}${b.enabled && !isHeld(b) ? "" : " is-off"}${isHeld(b) ? " is-held" : ""}" data-block="${b.id}">
+  return `<div class="raised blk${isPhone() ? " prow" : ""}${b.enabled && !isPaused(b) ? "" : " is-off"}${isHeld(b) ? " is-held" : ""}" data-block="${b.id}">
     ${grip(b.id, name)}${head}${snippet}${isOpen ? bodyHtml(b) : ""}</div>`;
 }
 
@@ -226,6 +230,7 @@ function bodyHtml(b) {
     <textarea id="${id}" class="sunk btext btext-edit" data-text-of="${b.id}" placeholder="${escapeHtml(empty)}">${escapeHtml(b.content)}</textarea>
     <p class="bnote warn" role="note" data-note-of="${b.id}"${note ? "" : " hidden"}>${icon.warn()}<span>${escapeHtml(note)}</span></p>
     <div class="macbar sunk" role="group" aria-label="Insert a macro">${macroBarHtml(id)}</div>
+    ${canBeTimed(b) ? timerHtml(b, blockName(b)) : ""}
     <div class="bactions">
       <button type="button" class="btn ghost press" data-place="${b.id}">${placeLabel}</button>
       ${b.kind === "text" ? `<button type="button" class="btn ghost press" data-nudge-mark="${b.id}" aria-pressed="${b.nudge}" title="Nudges are one tap from the chat's scene menu">${b.nudge ? "take out of the scene menu" : "show in the scene menu"}</button>` : ""}
@@ -271,14 +276,14 @@ function slotHtml(b, n) {
   const atMin = b.depth <= 0;
   const atMax = b.depth >= n;
   const isOpen = open.has(b.id);
-  return `<div class="slot-wrap" data-block="${b.id}"><div class="raised slot${b.enabled && !isHeld(b) ? "" : " is-off"}">
+  return `<div class="slot-wrap" data-block="${b.id}"><div class="raised slot${b.enabled && !isPaused(b) ? "" : " is-off"}">
     <span class="bicon" aria-hidden="true">${b.kind === "field" ? icon.folder(16, cardById(b.cardId)) : icon.text(16)}</span>
-    <button type="button" class="slot-title" data-toggle="${b.id}" aria-expanded="${isOpen}"><span class="t">${escapeHtml(b.kind === "field" ? name : b.title)}</span><span class="src">${escapeHtml(where)}</span></button>
+    <button type="button" class="slot-title" data-toggle="${b.id}" aria-expanded="${isOpen}"><span class="t">${escapeHtml(b.kind === "field" ? name : b.title)}</span><span class="src">${escapeHtml(where)}${b.timer === null ? "" : ` · ${ranOut(b) ? timerLine(b) : b.timer === 1 ? "next reply only" : timerLine(b)}`}</span></button>
     <span class="depth" role="group" aria-label="Depth for ${escapeHtml(name)}"><span class="meta">depth</span>
       <button type="button" class="step press" data-depth="-1" data-id="${b.id}" aria-label="Move ${escapeHtml(name)} one message later" aria-disabled="${atMin}">−</button>
       <span class="dn">${b.depth}</span>
       <button type="button" class="step press" data-depth="1" data-id="${b.id}" aria-label="Move ${escapeHtml(name)} one message earlier" aria-disabled="${atMax}">+</button></span>
-    ${tokChip(tokens(b), isEmpty(b) || isHeld(b))}${switchButton(b.id, b.enabled, name)}
+    ${tokChip(tokens(b), isEmpty(b) || isPaused(b))}${switchButton(b.id, b.enabled, name)}
   </div>${isOpen ? bodyHtml(b) : ""}</div>`;
 }
 
@@ -680,6 +685,14 @@ function onGripKey(e) {
 
 // ------------------------------------------------------------------ clicks
 
+async function onTimer(e) {
+  const asked = timerAsked(e, blocks);
+  if (!asked) return false;
+  await patch(asked.id, { timer: asked.timer });
+  afterChange(`[data-timer="${CSS.escape(asked.id)}"]`);
+  return true;
+}
+
 async function onClick(e) {
   if (suppressNextClick) {
     suppressNextClick = false;
@@ -700,6 +713,7 @@ async function onClick(e) {
     $("block-list").querySelector(`[data-toggle="${CSS.escape(k)}"].${toggle.classList[0]}`)?.focus();
     return;
   }
+  if (await onTimer(e)) return;
   const role = t.closest("[data-role]");
   if (role) return openRoleMenu(role);
   const sw = t.closest("[data-switch]");
@@ -806,7 +820,7 @@ function refreshChrome(b) {
   const el = list.querySelector(`[data-block="${CSS.escape(b.id)}"]`);
   if (!el) return;
   const chip = el.querySelector(":scope > .bhead > .tok, :scope > .l2 > .tok, :scope > .slot > .tok");
-  if (chip) chip.outerHTML = tokChip(tokens(b), isEmpty(b) || isHeld(b));
+  if (chip) chip.outerHTML = tokChip(tokens(b), isEmpty(b) || isPaused(b));
   const src = el.querySelector(":scope > .bhead .src, :scope > .l1 .src");
   if (src) src.textContent = sourceLine(b, b.kind === "field" && !el.closest("[data-in]"));
   if (b.kind === "text" && b.title.trim()) {
@@ -818,6 +832,14 @@ function refreshChrome(b) {
   const sum = folder?.querySelector(":scope > .bhead > .tok, :scope > .l2 > .tok");
   if (run && sum) sum.outerHTML = tokChip(run.blocks.reduce((n, x) => n + tokens(x), 0));
   renderMeter();
+}
+
+/** Redraw a block's timer and what says so, without touching its text box. */
+function showTimer(b) {
+  const el = $("block-list").querySelector(`[data-timer-of="${CSS.escape(b.id)}"]`);
+  if (el) el.outerHTML = timerHtml(b, blockName(b));
+  $("block-list").querySelector(`[data-block="${CSS.escape(b.id)}"].blk, [data-block="${CSS.escape(b.id)}"] > .slot`)?.classList.toggle("is-off", !b.enabled || isPaused(b));
+  refreshChrome(b);
 }
 
 function setStatus(id, text) {
@@ -841,9 +863,11 @@ async function saveText(id) {
   p.saving = (async () => {
     try {
       const saved = await api("PATCH", `/api/blocks/${id}`, change);
+      const restarted = saved.left !== b.left; // new words start a timer that had run out again
       // Keep anything typed while it saved; it saves next.
       Object.assign(b, saved, { content: b.content, title: b.kind === "text" && !b.title.trim() ? saved.title : b.title });
       setStatus(id, p.dirty ? "" : "saved");
+      if (restarted) showTimer(b);
       if (saved.kind !== "text" && saved.kind !== "note") await loadState();
       refreshPreviewSoon();
     } catch (error) {
@@ -922,6 +946,7 @@ export function wirePrompts() {
   const list = $("block-list");
   list.addEventListener("click", onClick);
   list.addEventListener("input", onInput);
+  list.addEventListener("change", onTimer);
   list.addEventListener("focusin", onFocusIn);
   list.addEventListener("focusout", onFocusOut);
   list.addEventListener("pointerdown", onPointerDown);

@@ -15,7 +15,7 @@ import type { Card, Chat, PromptBlock } from "./types.ts";
 type Props = Record<string, unknown>;
 
 /** The parts of a block that are the chat's own (its text lives in its source for field and main blocks). */
-const BLOCK_PROPS = ["title", "content", "role", "enabled", "depth", "nudge"] as const;
+const BLOCK_PROPS = ["title", "content", "role", "enabled", "depth", "nudge", "timer"] as const;
 
 export class PromptHistory {
   constructor(readonly db: Database) {}

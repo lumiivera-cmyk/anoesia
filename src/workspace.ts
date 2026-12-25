@@ -23,6 +23,7 @@ import { AgentStore } from "./agentstore.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { heldBack } from "./prompt.ts";
 import type { Store } from "./store.ts";
+import { type Timer, checkTimer, parseTimer, ranOut, timerText } from "./turns.ts";
 import type { AgentEdit, Card, Chat, Memory, PromptBlock } from "./types.ts";
 
 /** One line of a listing. */
@@ -44,7 +45,7 @@ type Row = Record<string, unknown>;
 /** A place that holds text, resolved from a path. */
 interface Target {
   path: string;
-  /** Where it lives, for the log: `main`, `field:<id>`, `block:<id>`, `message:<id>:<version>`, `cast:<chat id>`, `file:<path>`. */
+  /** Where it lives, for the log: `main`, `field:<id>`, `block:<id>` (its text), `title:<block id>`, `timer:<block id>`, `message:<id>:<version>`, `cast:<chat id>`, `file:<path>`. */
   key: string;
   /** The text, or null when it doesn't exist (yet). */
   value: string | null;
@@ -469,7 +470,7 @@ export class Workspace {
           const where = block.depth === null ? "" : `, depth ${block.depth}`;
           const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : block.kind === "memories" ? "written from the chat's memories" : "this chat's own";
           const held = heldBack(block, cards) ? ", not sent: its card is offstage" : "";
-          return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${held}` };
+          return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${timerNote(block)}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${held}` };
         });
       }
     }
@@ -553,6 +554,41 @@ export class Workspace {
     return this.agent.addEdit({ ...ctx, path: target.path, target: target.key, before: target.value, after, meta: null });
   }
 
+  /** The chat's own block at a path, and its full path. */
+  private blockAt(path: string): { block: PromptBlock; path: string } {
+    const target = this.target(path);
+    const [kind, id] = target.key.split(":");
+    if (kind !== "block") throw new ValidationError(`${target.path} isn't one of a chat's own blocks. Give a path like chats/<chat>/blocks/<block>.`);
+    return { block: this.store.block(id!), path: target.path };
+  }
+
+  /** Give a chat's own text block another name. Logged. */
+  rename(path: string, name: string, ctx: EditContext): AgentEdit {
+    const { block, path: from } = this.blockAt(path);
+    const title = typeof name === "string" ? name.trim() : "";
+    if (title === block.title) throw new ValidationError(`${from} is already called that. Nothing changed.`);
+    if (this.blockNames(block.chatId).some((x) => x.block.id !== block.id && norm(x.name) === norm(title.replace(/\//g, "-")))) throw new ValidationError(`This chat already has a block called "${title}". Pick another name.`);
+    const after = this.store.updateBlock(block.id, { title }).title;
+    return this.agent.addEdit({ ...ctx, path: from, target: `title:${block.id}`, before: block.title, after, meta: null });
+  }
+
+  /** Send a block for this many more replies, then stop (null: every reply again). Logged. */
+  setTimer(path: string, replies: number | null, ctx: EditContext): AgentEdit {
+    const { block, path: full } = this.blockAt(path);
+    const before = timerText(this.store.timer(block.id));
+    if (checkTimer(replies) === null && block.timer === null) throw new ValidationError(`${full} has no timer: it's sent every time already. Nothing changed.`);
+    this.store.updateBlock(block.id, { timer: replies });
+    return this.agent.addEdit({ ...ctx, path: full, target: `timer:${block.id}`, before, after: timerText(this.store.timer(block.id)), meta: null });
+  }
+
+  /** After an edit put new words in a block whose timer had run out: start it over, logged as a change of its own (null: nothing to do). */
+  restartTimer(edit: AgentEdit, ctx: EditContext): AgentEdit | null {
+    const [kind, id] = edit.target.split(":");
+    if (kind !== "block" || edit.after === null) return null;
+    const block = this.store.block(id!);
+    return ranOut(block) ? this.setTimer(edit.path, block.timer, ctx) : null;
+  }
+
   /** Delete what's at a path. Logged, with what's needed to put it back. */
   remove(path: string, ctx: EditContext): AgentEdit {
     const target = this.target(path);
@@ -569,6 +605,8 @@ export class Workspace {
     if (kind === "main") return this.store.settings().mainPrompt;
     if (kind === "field") return (this.store.db.query("SELECT content FROM card_fields WHERE id = ?").get(id!) as { content: string } | null)?.content ?? null;
     if (kind === "block") return (this.store.db.query("SELECT content FROM prompt_blocks WHERE id = ? AND kind IN ('text', 'note')").get(id!) as { content: string } | null)?.content ?? null;
+    if (kind === "title") return (this.store.db.query("SELECT title FROM prompt_blocks WHERE id = ? AND kind = 'text'").get(id!) as { title: string } | null)?.title ?? null;
+    if (kind === "timer") return this.store.db.query("SELECT 1 FROM prompt_blocks WHERE id = ?").get(id!) ? timerText(this.store.timer(id!)) : null;
     if (kind === "cast") {
       try {
         return this.castText(id!);
@@ -611,7 +649,9 @@ export class Workspace {
       if (!row) throw new NotFoundError("field");
       this.store.db.query("UPDATE card_fields SET content = ? WHERE id = ?").run(text, id!);
       this.store.db.query("UPDATE cards SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), row.card_id);
-    } else if (kind === "block") this.store.updateBlock(id!, { content: text });
+    } else if (kind === "block") this.store.updateBlock(id!, { content: text }, { restart: false });
+    else if (kind === "title") this.store.updateBlock(id!, { title: text });
+    else if (kind === "timer") this.store.setTimer(id!, parseTimer(text));
     else if (kind === "message") {
       const m = this.store.message(id!);
       const index = Number(version);
@@ -634,8 +674,9 @@ export class Workspace {
 
   private removeBlock(blockId: string): Record<string, unknown> {
     const row = this.store.db.query("SELECT * FROM prompt_blocks WHERE id = ?").get(blockId) as Row;
+    const timer = this.store.timer(blockId);
     this.store.deleteBlock(blockId);
-    return { chatId: row.chat_id, title: row.title, role: row.role, enabled: row.enabled, depth: row.depth, position: row.position, nudge: row.nudge };
+    return { chatId: row.chat_id, title: row.title, role: row.role, enabled: row.enabled, depth: row.depth, position: row.position, nudge: row.nudge, timer };
   }
 
   /** Put back something deleted, under its old id. */
@@ -662,6 +703,7 @@ export class Workspace {
         meta.position as number,
         (meta.nudge as number | undefined) ?? 0,
       );
+      this.store.setTimer(id!, (meta.timer as Timer | undefined) ?? null);
     } else throw new ValidationError("That can't be put back: what held it is gone.");
   }
 
@@ -684,7 +726,7 @@ export class Workspace {
     const edit = this.agent.edit(editId);
     if (edit.revertedAt) throw new ValidationError("That change is already reverted.");
     const now = this.valueOf(edit.target);
-    if (now !== edit.after && !force) {
+    if (!force && differs(edit.target, now, edit.after)) {
       throw new ConflictError(`${edit.path} has changed since this edit, so reverting would also undo the newer changes. Revert anyway to put back the text from before the edit.`);
     }
     this.store.db.transaction(() => {
@@ -699,63 +741,56 @@ export class Workspace {
 
   /**
    * Undo several changes at once, newest first (a reroll or a rewind taking
-   * back what its answers did). Checks them all first, so a conflict
-   * leaves everything as it was, unless `force`. `setAside` marks them to
-   * be put back if that answer's version is switched back to.
+   * back what its answers did). A conflict leaves everything as it was,
+   * unless `force`. `setAside` marks them to be put back if that answer's
+   * version is switched back to.
    */
   revertEdits(edits: AgentEdit[], force = false, setAside = false): AgentEdit[] {
-    const open = edits.filter((e) => !e.revertedAt).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-    if (!force) {
-      const simulated = new Map<string, string | null>();
-      for (const e of open) {
-        const current = simulated.has(e.target) ? simulated.get(e.target)! : this.valueOf(e.target);
-        if (current !== e.after) throw new ConflictError(`${e.path} has changed since the agent's edit, so undoing what it did would also undo your newer changes. Go ahead anyway to put back the text from before.`);
-        simulated.set(e.target, e.before);
-      }
-    }
-    return open.map((e) => this.revert(e.id, true, setAside));
+    const open = this.agent.inOrder(edits.filter((e) => !e.revertedAt)).reverse();
+    // Checked one by one as they're undone: a change can depend on an earlier one (a renamed block, then the layout naming it).
+    return this.store.db.transaction(() =>
+      open.map((e) => {
+        if (!force && differs(e.target, this.valueOf(e.target), e.after)) throw new ConflictError(`${e.path} has changed since the agent's edit, so undoing what it did would also undo your newer changes. Go ahead anyway to put back the text from before.`);
+        return this.revert(e.id, true, setAside);
+      }),
+    )();
   }
 
   /**
    * Put changes back in place, oldest first (switching back to an answer's
-   * version). Checks them all first, so a conflict changes nothing, unless `force`.
+   * version). A conflict leaves everything as it was, unless `force`.
    */
   reapplyEdits(edits: AgentEdit[], force = false): AgentEdit[] {
-    const order = edits.filter((e) => e.revertedAt).sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
-    if (!force) {
-      const simulated = new Map<string, string | null>();
-      for (const e of order) {
-        const current = simulated.has(e.target) ? simulated.get(e.target)! : this.valueOf(e.target);
-        if (current !== e.before) throw new ConflictError(`${e.path} has changed since that version, so putting its changes back would undo your newer ones. Go ahead anyway to put that version's text back.`);
-        simulated.set(e.target, e.after);
-      }
-    }
-    return order.map((e) => {
-      const now = this.valueOf(e.target);
-      this.store.db.transaction(() => {
+    const order = this.agent.inOrder(edits.filter((e) => e.revertedAt));
+    return this.store.db.transaction(() =>
+      order.map((e) => {
+        const now = this.valueOf(e.target);
+        if (!force && differs(e.target, now, e.before)) throw new ConflictError(`${e.path} has changed since that version, so putting its changes back would undo your newer ones. Go ahead anyway to put that version's text back.`);
         if (e.after === null) {
           if (now !== null) this.agent.setEditMeta(e.id, this.delete(e.target));
         } else if (now === null) this.restore(e.target, e.after, this.agent.edit(e.id).meta);
         else this.setValue(e.target, e.after);
-      })();
-      return this.agent.markApplied(e.id);
-    });
+        return this.agent.markApplied(e.id);
+      }),
+    )();
   }
 
-  /** Undo every change of one turn, newest first. Stops at the first conflict unless `force`. */
+  /** Undo every change of one turn, newest first. Stops at the first conflict, changing nothing, unless `force`. */
   revertTurn(turnId: string, force = false): AgentEdit[] {
-    const edits = this.agent.edits({ turnId, limit: 1000 }).filter((e) => !e.revertedAt);
-    if (!force) {
-      // Check them all first, so a conflict leaves the turn as it was.
-      const simulated = new Map<string, string | null>();
-      for (const e of edits) {
-        const current = simulated.has(e.target) ? simulated.get(e.target)! : this.valueOf(e.target);
-        if (current !== e.after) throw new ConflictError(`${e.path} has changed since the agent's edit. Revert anyway to undo the whole turn regardless.`);
-        simulated.set(e.target, e.before);
-      }
-    }
-    return edits.map((e) => this.revert(e.id, true));
+    return this.revertEdits(this.agent.edits({ turnId, limit: 1000 }), force);
   }
+}
+
+/** Whether a logged target holds something else now. For a timer only its length counts: replies since may have moved where it counts from. */
+function differs(target: string, now: string | null, logged: string | null): boolean {
+  if (target.startsWith("timer:") && now !== null && logged !== null) return parseTimer(now)?.length !== parseTimer(logged)?.length;
+  return now !== logged;
+}
+
+/** A block's timer in a listing: ", for 3 replies (2 left)". */
+function timerNote(b: PromptBlock): string {
+  if (b.timer === null) return "";
+  return `, for ${b.timer} ${b.timer === 1 ? "reply" : "replies"} (${ranOut(b) ? "run out, not sent" : `${b.left} left`})`;
 }
 
 /** A revert that would undo newer changes too. */

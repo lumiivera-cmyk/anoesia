@@ -189,3 +189,18 @@ test("a database at 13 gets bookmarked memories (14): their table, and blocks th
   expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
   db.close();
 });
+
+test("a database at 14 gets turn timers (15): its blocks are sent every time, as before", () => {
+  const file = path();
+  const old = openDatabase(file);
+  old.exec(`
+    INSERT INTO chats (id, name, created_at, updated_at) VALUES ('c', 'Old', 'x', 'x');
+    INSERT INTO prompt_blocks (id, chat_id, kind, title, position) VALUES ('n', 'c', 'text', 'Pace', 1);
+    ALTER TABLE prompt_blocks DROP COLUMN timer; ALTER TABLE prompt_blocks DROP COLUMN timer_from; PRAGMA user_version = 14;
+  `);
+  old.close();
+  const db = openDatabase(file);
+  expect(db.query("SELECT id, timer, timer_from FROM prompt_blocks").all()).toEqual([{ id: "n", timer: null, timer_from: null }]);
+  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(REAL);
+  db.close();
+});

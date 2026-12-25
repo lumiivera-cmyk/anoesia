@@ -320,6 +320,7 @@ function onEvent(event) {
     state.replyError = event.error ?? null;
     applyView(event, false);
     renderChat();
+    document.dispatchEvent(new CustomEvent("anoesia:reply-done"));
     loadState().then(renderSide, () => {});
   }
 }

@@ -63,7 +63,7 @@ let seq = 0;
 function message(role: "user" | "assistant", content: string): Message {
   return { id: `m${++seq}`, chatId: "c", seq, role, author: role === "user" ? "user" : "narrator", content, swipes: [content], swipeIndex: 0, reasoning: "", profileId: "", model: "", createdAt: "", editedAt: null, storySaved: false };
 }
-const history: PromptBlock = { id: "h", chatId: "c", kind: "history", cardId: null, fieldId: null, title: "Chat history", content: "", role: "user", enabled: true, depth: null, position: 1, offstage: false, nudge: false };
+const history: PromptBlock = { id: "h", chatId: "c", kind: "history", cardId: null, fieldId: null, title: "Chat history", content: "", role: "user", enabled: true, depth: null, position: 1, offstage: false, nudge: false, timer: null, left: null };
 
 describe("the prompt", () => {
   test("only the latest visual goes whole; older ones go as words", () => {
