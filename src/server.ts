@@ -41,6 +41,7 @@ export function createApp(config: Config): App {
   const store = new Store(db);
   const agent = new AgentStore(db);
   const ws = new Workspace(store, agent);
+  ws.busy = (chatId) => running.has(chatId);
   const history = new PromptHistory(db);
   const cardName = (id: string) => store.cards().find((c) => c.id === id)?.name ?? "(deleted card)";
   /** The agent turn being run in each session, so Stop can end it and the panel can watch it (see `startTurn`). */

@@ -5,6 +5,7 @@
  *   cards/<card>/<field>              a card's field ("Description", a custom field)
  *   prompt/main                       the main prompt, shared by every chat
  *   chats/<chat>/messages/<n>         a message (1 is the first), the version shown
+ *   chats/<chat>/messages/<a>-<b>     several messages in one text, read only
  *   chats/<chat>/blocks/<block>       a block on the chat's prompts page (its notes too)
  *   chats/<chat>/cast                 who's onstage and offstage, one "Name: onstage" line each
  *   chats/<chat>/memories/<n>         a bookmarked memory's line about why it mattered (its passage: <n>/passage, read only)
@@ -25,8 +26,9 @@ import { NotFoundError, ValidationError } from "./errors.ts";
 import { loreText, parseLoreText } from "./lore.ts";
 import { heldBack } from "./prompt.ts";
 import type { Store } from "./store.ts";
+import { SUMMARY_NOTE, foldStatus } from "./summary.ts";
 import { type Timer, checkTimer, parseTimer, ranOut, timerText } from "./turns.ts";
-import type { AgentEdit, Card, Chat, LoreNote, Memory, PromptBlock } from "./types.ts";
+import type { AgentEdit, Card, Chat, LoreNote, Memory, Message, PromptBlock } from "./types.ts";
 
 /** One line of a listing. */
 export interface Entry {
@@ -47,7 +49,7 @@ type Row = Record<string, unknown>;
 /** A place that holds text, resolved from a path. */
 interface Target {
   path: string;
-  /** Where it lives, for the log: `main`, `field:<id>`, `block:<id>` (its text), `title:<block id>`, `timer:<block id>`, `message:<id>:<version>`, `cast:<chat id>`, `file:<path>`. */
+  /** Where it lives, for the log: `main`, `field:<id>`, `block:<id>` (its text), `title:<block id>`, `timer:<block id>`, `message:<id>:<version>`, `cast:<chat id>`, `copied:<batch id>` (messages copied in), `file:<path>`. */
   key: string;
   /** The text, or null when it doesn't exist (yet). */
   value: string | null;
@@ -60,6 +62,9 @@ interface Target {
   /** Why it can only be read (a reply's reasoning), when it can't be changed at all. */
   fixed?: string;
 }
+
+/** The most messages one copy takes. */
+export const MAX_COPY = 200;
 
 const norm = (s: string) => s.trim().toLowerCase();
 
@@ -78,6 +83,9 @@ function preview(text: string, length = 70): string {
 }
 
 export class Workspace {
+  /** Whether a reply is being written in a chat (set by the server): messages can't be copied in or taken out meanwhile. */
+  busy: (chatId: string) => boolean = () => false;
+
   constructor(
     readonly store: Store,
     readonly agent: AgentStore,
@@ -123,6 +131,26 @@ export class Workspace {
     const message = Number.isInteger(n) && n >= 1 ? messages[n - 1] : messages.find((m) => m.id === which);
     if (!message) throw new ValidationError(`${chat.name} has ${messages.length} messages, numbered 1 to ${messages.length}. There's no message ${which}.`);
     return { chat, message, number: messages.indexOf(message) + 1 };
+  }
+
+  /** Messages by numbers, "12-20" (or "12..20"); null when `which` isn't a range. */
+  private messageRange(chatName: string, which: string): { chat: Chat; messages: Message[]; first: number; last: number } | null {
+    const m = /^(\d+)\s*(?:-|–|\.\.)\s*(\d+)$/.exec(which);
+    if (!m) return null;
+    const chat = this.findChat(chatName);
+    const all = this.store.messages(chat.id);
+    const [first, last] = [Number(m[1]), Number(m[2])];
+    if (first < 1 || last < first || last > all.length) throw new ValidationError(`${chat.name} has ${all.length} messages, numbered 1 to ${all.length}. ${which} isn't a range of them.`);
+    return { chat, messages: all.slice(first - 1, last), first, last };
+  }
+
+  private authorName(m: Message): string {
+    return m.author === "user" || m.author === "narrator" ? m.author : (this.store.cards().find((c) => c.id === m.author)?.name ?? m.author);
+  }
+
+  private messageEntry(chat: Chat, m: Message, number: number): Entry {
+    const extras = [m.swipes.length > 1 ? `${m.swipes.length} versions, ${m.swipeIndex + 1} shown` : "", m.reasoning.trim() ? "has reasoning" : ""].filter(Boolean).join(", ");
+    return { path: `chats/${chat.name}/messages/${number}`, note: `${this.authorName(m)}${extras ? ` (${extras})` : ""}: ${preview(m.content)}` };
   }
 
   /** A chat's bookmarked memories, by number (1 is the oldest moment) or id, with the message number each is from. */
@@ -307,6 +335,12 @@ export class Workspace {
         },
       };
     }
+    const range = root === "chats" && a && b === "messages" && c && rest.length === 0 ? this.messageRange(a, c) : null;
+    if (range) {
+      const fixed = "Several messages at once can only be read. Edit them one at a time, by number.";
+      const value = range.messages.map((m, i) => `[${range.first + i}] ${this.authorName(m)}${m.swipes.length > 1 ? ` (version ${m.swipeIndex + 1} of ${m.swipes.length})` : ""}\n${m.content}`).join("\n\n");
+      return { path: `chats/${range.chat.name}/messages/${range.first}-${range.last}`, key: "", value, readOnly: fixed, fixed };
+    }
     if (root === "chats" && a && b === "messages" && c) {
       const { chat, message, number } = this.findMessage(a, c);
       const base = `chats/${chat.name}/messages/${number}`;
@@ -446,7 +480,7 @@ export class Workspace {
       }
     }
     if (root === "chats") {
-      if (parts.length === 1) return this.store.chats().map((c) => ({ path: `chats/${c.name}/` }));
+      if (parts.length === 1) return this.store.chats().map((c) => ({ path: `chats/${c.name}/`, note: this.chatNote(c) }));
       const chat = this.findChat(a!);
       if (parts.length === 2) {
         const count = this.store.messages(chat.id).length;
@@ -463,15 +497,10 @@ export class Workspace {
         ];
       }
       if (parts.length === 3 && b === "messages") {
-        const cards = new Map(this.store.cards().map((c) => [c.id, c.name]));
-        return this.store.messages(chat.id).map((m, i) => {
-          const extras = [m.swipes.length > 1 ? `${m.swipes.length} versions, ${m.swipeIndex + 1} shown` : "", m.reasoning.trim() ? "has reasoning" : ""].filter(Boolean).join(", ");
-          return {
-            path: `chats/${chat.name}/messages/${i + 1}`,
-            note: `${m.author === "user" || m.author === "narrator" ? m.author : (cards.get(m.author) ?? m.author)}${extras ? ` (${extras})` : ""}: ${preview(m.content)}`,
-          };
-        });
+        return this.store.messages(chat.id).map((m, i) => this.messageEntry(chat, m, i + 1));
       }
+      const range = b === "messages" && parts.length === 4 ? this.messageRange(chat.id, parts[3]!) : null;
+      if (range) return range.messages.map((m, i) => this.messageEntry(chat, m, range.first + i));
       // One message: its versions and its reasoning.
       if (b === "messages" && parts[3] && (parts.length === 4 || (parts.length === 5 && parts[4] === "versions"))) {
         const { message, number } = this.findMessage(chat.id, parts[3]);
@@ -512,7 +541,7 @@ export class Workspace {
           const where = block.depth === null ? "" : `, depth ${block.depth}`;
           const source = block.kind === "main" ? "shared main prompt" : block.kind === "field" ? "card field" : block.kind === "note" ? "this chat's note" : block.kind === "memories" ? "written from the chat's memories" : block.kind === "lore" ? "written from the chat's lore notes" : "this chat's own";
           const held = heldBack(block, cards) ? ", not sent: its card is offstage" : "";
-          return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${timerNote(block)}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${held}` };
+          return { path: `chats/${chat.name}/blocks/${name}`, note: `${source}, ${block.role}${where}${block.enabled ? "" : ", off"}${timerNote(block)}${block.kind === "note" && !block.content.trim() ? ", empty" : ""}${block.kind === "note" && block.title === SUMMARY_NOTE ? this.reachNote(chat) : ""}${held}` };
         });
       }
     }
@@ -537,6 +566,20 @@ export class Workspace {
     throw new ValidationError(`"${parts.join("/")}" isn't a folder. Use read for text.`);
   }
 
+  /** "534 messages, branch of Night Market (its first 520 came from there)". */
+  private chatNote(chat: Chat): string {
+    const count = `${this.store.messages(chat.id).length} messages`;
+    const from = this.store.branchedFrom(chat.id);
+    return from ? `${count}, branch of ${from.parent ?? "a deleted chat"} (its first ${from.shared} came from there)` : count;
+  }
+
+  /** How far the Story so far reaches, for a listing. */
+  private reachNote(chat: Chat): string {
+    const s = foldStatus(chat, this.store.messages(chat.id));
+    if (!s.covered) return ", no messages folded in yet";
+    return `, covers messages 1 to ${s.covered}${s.stale ? ", one of which was edited, deleted or swapped since: check it still fits" : ""}`;
+  }
+
   /** The text at a path, and its full path. */
   read(path: string): { path: string; text: string } {
     const target = this.target(path);
@@ -548,8 +591,10 @@ export class Workspace {
   *texts(path = ""): Generator<{ path: string; text: string }> {
     const parts = split(path);
     let leaf: { path: string; text: string } | null = null;
+    // A range of messages is searched one message at a time, so each hit has its own path.
+    const range = parts[0] === "chats" && parts[2] === "messages" && parts.length === 4 && this.messageRange(parts[1]!, parts[3]!) !== null;
     try {
-      leaf = this.read(parts.join("/"));
+      if (!range) leaf = this.read(parts.join("/"));
     } catch {
       leaf = null;
     }
@@ -596,10 +641,49 @@ export class Workspace {
     return this.agent.addEdit({ ...ctx, path: target.path, target: target.key, before: target.value, after, meta: null });
   }
 
+  /**
+   * Copy messages `first` to `last` of one chat to the end of another, as
+   * one logged change (undone as one). Messages the other chat already has
+   * (branches share the ones from before they split) are refused, so a
+   * scene can't end up in it twice.
+   */
+  copyMessages(fromName: string, first: number, last: number, toName: string, ctx: EditContext): { edit: AgentEdit; from: Chat; to: Chat; before: Message | null; copied: Message[]; start: number; memories: number } {
+    const from = this.findChat(fromName);
+    const to = this.findChat(toName);
+    if (from.id === to.id) throw new ValidationError("Those are the same chat. Messages are copied from one chat to another.");
+    const { messages } = this.messageRange(from.id, `${first}-${last}`)!;
+    if (messages.length > MAX_COPY) throw new ValidationError(`That's ${messages.length} messages. Copy at most ${MAX_COPY} at a time.`);
+    this.checkIdle(to.id);
+    const there = this.store.messages(to.id);
+    const same = (a: Message, b: Message) => a.createdAt === b.createdAt && a.role === b.role && a.author === b.author && a.swipes.some((s) => b.swipes.includes(s));
+    const already = messages.flatMap((m, i) => {
+      const at = there.findIndex((t) => same(m, t));
+      return at < 0 ? [] : [{ n: first + i, at: at + 1 }];
+    });
+    if (already.length) {
+      const [a, z] = [already[0]!, already.at(-1)!];
+      const which = already.length === 1 ? `message ${a.n} (it's message ${a.at} there)` : `${already.length} of these, from message ${a.n} to ${z.n} (${a.at} to ${z.at} there)`;
+      throw new ValidationError(`${to.name} already has ${which}. Nothing was copied. Pick only messages it doesn't have.`);
+    }
+    return this.store.db.transaction(() => {
+      const held = this.store.memories(to.id).length;
+      const id = this.store.copyMessages(to.id, messages);
+      const start = there.length + 1;
+      const path = `chats/${to.name}/messages/${start}${messages.length > 1 ? `-${there.length + messages.length}` : ""}`;
+      const edit = this.agent.addEdit({ ...ctx, path, target: `copied:${id}`, before: null, after: this.store.copyText(id), meta: null });
+      return { edit, from, to, before: there.at(-1) ?? null, copied: messages, start, memories: this.store.memories(to.id).length - held };
+    })();
+  }
+
+  private checkIdle(chatId: string): void {
+    if (this.busy(chatId)) throw new ValidationError(`A reply is being written in ${this.store.chat(chatId).name}. Wait for it to finish, or stop it, then try again.`);
+  }
+
   /** The chat's own block at a path, and its full path. */
   private blockAt(path: string): { block: PromptBlock; path: string } {
     const target = this.target(path);
     const [kind, id] = target.key.split(":");
+    if (kind === "lore") throw new ValidationError(`${target.path} is a lore note: edit its "Name:" line to rename it, and its "Stay:" or "Wake:" line for when it's sent.`);
     if (kind !== "block") throw new ValidationError(`${target.path} isn't one of a chat's own blocks. Give a path like chats/<chat>/blocks/<block>.`);
     return { block: this.store.block(id!), path: target.path };
   }
@@ -667,6 +751,13 @@ export class Workspace {
     if (kind === "message") {
       try {
         return this.store.message(id!).swipes[Number(version)] ?? null;
+      } catch {
+        return null;
+      }
+    }
+    if (kind === "copied") {
+      try {
+        return this.store.copyText(id!);
       } catch {
         return null;
       }
@@ -763,6 +854,9 @@ export class Workspace {
         (meta.nudge as number | undefined) ?? 0,
       );
       this.store.setTimer(id!, (meta.timer as Timer | undefined) ?? null);
+    } else if (kind === "copied" && meta) {
+      this.checkIdle(this.store.copyChat(id!));
+      this.store.restoreCopy(id!, meta);
     } else if (kind === "lore" && meta) {
       this.store.insertLore(meta.note as LoreNote);
       if (this.valueOf(key) !== text) this.setValue(key, text);
@@ -777,6 +871,10 @@ export class Workspace {
     if (kind === "field") return this.removeField(id!);
     if (kind === "block") return this.removeBlock(id!);
     if (kind === "lore") return this.removeLore(id!);
+    if (kind === "copied") {
+      this.checkIdle(this.store.copyChat(id!));
+      return this.store.removeCopy(id!);
+    }
     throw new ValidationError("That can't be removed.");
   }
 

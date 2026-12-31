@@ -199,12 +199,14 @@ export function exportStory(store: Store, agent: AgentStore, chatId: string): St
   const memoryChat = new Map((store.db.query("SELECT id, chat_id FROM memories").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
   const loreChat = new Map((store.db.query("SELECT id, chat_id FROM lore").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
   const blockChat = new Map((store.db.query("SELECT id, chat_id FROM prompt_blocks").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
+  const copyChat = new Map((store.db.query("SELECT id, chat_id FROM message_copies").all() as Row[]).map((r) => [r.id as string, r.chat_id as string]));
   const touchesStory = (e: { target: string; path: string; createdAt: string }) => {
     const [kind, id = ""] = e.target.split(":");
     const rest = e.target.slice(kind!.length + 1);
     if (kind === "message") return ids.has(messageChat.get(id) ?? "");
     if (kind === "block" || kind === "title" || kind === "timer") return ids.has(blockChat.get(id) ?? "") || [...ids].some((c) => e.path.includes(c));
     if (kind === "cast" || kind === "layout") return ids.has(id);
+    if (kind === "copied") return ids.has(copyChat.get(id) ?? "");
     if (kind === "memory") return ids.has(memoryChat.get(id) ?? "");
     if (kind === "lore") return ids.has(loreChat.get(id) ?? "") || tree.some((t) => e.path.startsWith(`chats/${t.name}/`));
     if (kind === "file") return [...ids].some((c) => rest.startsWith(`chats/${c}/`));

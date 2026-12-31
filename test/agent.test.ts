@@ -812,3 +812,118 @@ describe("renaming and timing blocks", () => {
     expect(w.tool("set_timer", { path: "prompt/main", replies: 1 }, "turn-3").text).toStartWith("Error:");
   });
 });
+
+describe("copying messages between chats", () => {
+  /** A chat, a branch of it after message 2, and three more messages in the original. */
+  function branches() {
+    const w = world();
+    const at = (n: number) => w.store.messages(w.chat.id)[n - 1]!;
+    // Each message has its own time, as in a real chat.
+    w.store.messages(w.chat.id).forEach((m, i) => w.db.query("UPDATE messages SET created_at = ? WHERE id = ?").run(`2026-01-01T00:00:0${i}.000Z`, m.id));
+    const branch = w.store.branchChat(w.chat.id, at(2).id, "Second try");
+    const copy = (first: number, last: number, turn = "turn-1") => w.tool("copy_messages", { from: "Night Market", first, last, to: "Second try" }, turn);
+    const texts = () => w.store.messages(branch.id).map((m) => m.content);
+    return { ...w, at, branch, copy, texts };
+  }
+
+  test("a run goes to the end with versions, reasoning and bookmarks, as one change that reverts", () => {
+    const { store, ws, at, branch, copy, texts, ada, chat } = branches();
+    store.addSwipe(at(4).id, "Ada looks away.", "", "m", "She'd rather not say.");
+    store.addMemory(chat.id, { messageId: at(4).id, quote: "looks away", holders: [ada.id], why: "I nearly told them." });
+    const result = copy(3, 4);
+    expect(result.text).toContain("Copied 2 messages from Night Market (3 to 4) to the end of Second try, now chats/Second try/messages/3-4. 1 bookmarked memory came along.");
+    expect(result.edits).toHaveLength(1);
+    expect(texts()).toEqual(["Hi Ada.", "Ada smirks. She checks the setlist twice.", "Again?", "Ada looks away."]);
+    const last = store.messages(branch.id)[3]!;
+    expect(last.swipes).toEqual(["Ada smirks again and shrugs.", "Ada looks away."]);
+    expect(last.reasoning).toBe("She'd rather not say.");
+    expect(store.memories(branch.id)[0]).toMatchObject({ seq: last.seq, intact: true, why: "I nearly told them." });
+    expect(store.messages(chat.id)).toHaveLength(4);
+    ws.revert(result.edits![0]!.id);
+    expect(texts()).toHaveLength(2);
+    expect(store.memories(branch.id)).toHaveLength(0);
+    expect(store.messages(branch.id)[1]!.storySaved).toBe(false);
+    expect(store.messages(chat.id)).toHaveLength(4);
+  });
+
+  test("refuses what the chat already has, the same chat, a bad range, and a chat mid-reply", () => {
+    const { ws, copy, texts, tool, branch } = branches();
+    expect(copy(2, 4).text).toContain("Second try already has message 2 (it's message 2 there)");
+    expect(copy(3, 9).text).toContain("numbered 1 to 4");
+    expect(copy(4, 3).text).toStartWith("Error:");
+    expect(tool("copy_messages", { from: "Night Market", first: 1, last: 1 }).text).toContain("same chat");
+    ws.busy = (id) => id === branch.id;
+    expect(copy(3, 4).text).toContain("being written");
+    ws.busy = () => false;
+    expect(texts()).toHaveLength(2);
+    copy(3, 4);
+    expect(copy(3, 4).text).toContain("already has 2 of these");
+    expect(texts()).toHaveLength(4);
+  });
+
+  test("two copies and an edit in one turn revert and come back whole", () => {
+    const { ws, agent, copy, texts, tool } = branches();
+    copy(3, 3, "t");
+    expect(copy(4, 4, "t").text).toContain("message 3 is the person's, message 4 is the narrator's");
+    tool("edit", { path: "chats/Second try/messages/4", find: "shrugs", replace: "nods" }, "t");
+    const after = texts();
+    const edits = agent.edits({ turnId: "t" });
+    ws.revertEdits(edits, false, true);
+    expect(texts()).toHaveLength(2);
+    ws.reapplyEdits(agent.edits({ turnId: "t" }));
+    expect(texts()).toEqual(after);
+    expect(after[3]).toBe("Ada smirks again and nods.");
+  });
+
+  test("once the story went on, undoing asks first, and putting back is refused", () => {
+    const { ws, agent, store, copy, texts, branch } = branches();
+    const { id } = copy(3, 4).edits![0]!;
+    store.addMessage({ chatId: branch.id, role: "user", author: "user", content: "And then?" });
+    expect(() => ws.revert(id)).toThrow("has changed since");
+    ws.revert(id, true);
+    expect(texts()).toEqual(["Hi Ada.", "Ada smirks. She checks the setlist twice.", "And then?"]);
+    expect(() => ws.reapplyEdits([agent.edit(id)])).toThrow("Copy them again");
+  });
+
+  test("the chat's notes stay its own, and a staged beat isn't used up", () => {
+    const { ws, store, copy, branch, ctx, chat } = branches();
+    ws.write("chats/Night Market/blocks/Right now", "The other branch.", ctx);
+    ws.write("chats/Second try/blocks/Right now", "The door buzzes.", ctx);
+    ws.setTimer("chats/Second try/blocks/Right now", 1, ctx);
+    const now = () => store.blocks(branch.id).find((b) => b.title === "Right now")!;
+    const edit = copy(3, 4).edits![0]!;
+    expect(now()).toMatchObject({ content: "The door buzzes.", left: 1 });
+    store.rewindChat(branch.id, store.messages(branch.id)[2]!.id);
+    expect(now()).toMatchObject({ content: "The door buzzes.", left: 1 });
+    ws.revert(edit.id, true);
+    expect(now()).toMatchObject({ content: "The door buzzes.", left: 1 });
+    expect(store.blocks(chat.id).find((b) => b.title === "Right now")!.content).toBe("The other branch.");
+  });
+
+  test("listings say where chats branched; a range lists, reads and greps", () => {
+    const { ws, tool } = branches();
+    expect(ws.list("chats").find((e) => e.path === "chats/Second try/")!.note).toBe("2 messages, branch of Night Market (its first 2 came from there)");
+    expect(tool("list", { path: "chats/Night Market/messages/3-4" }).text.split("\n")).toHaveLength(2);
+    expect(tool("read", { path: "chats/Night Market/messages/3..4" }).text).toBe("chats/Night Market/messages/3-4\n\n[3] user\nAgain?\n\n[4] narrator\nAda smirks again and shrugs.");
+    expect(tool("grep", { path: "chats/Night Market/messages/3-4", pattern: "smirks" }).text).toContain("1 match in 1 text:\nchats/Night Market/messages/4:");
+    expect(tool("write", { path: "chats/Night Market/messages/3-4", content: "x" }).text).toContain("one at a time");
+    expect(tool("read", { path: "chats/Night Market/messages/3-9" }).text).toContain("numbered 1 to 4");
+  });
+
+  test("the summary's reach shows in the listing", () => {
+    const { store, ws, chat, at } = branches();
+    const note = () => ws.list("chats/Night Market/blocks").find((e) => e.path.endsWith("/Story so far"))!.note!;
+    expect(note()).toContain("no messages folded in yet");
+    store.foldIn(chat.id, 0, [at(1), at(2)], "They met.");
+    expect(note()).toEndWith("covers messages 1 to 2");
+    store.editMessage(at(1).id, "Hello Ada.");
+    expect(note()).toContain("check it still fits");
+  });
+
+  test("lore can be made and deleted with the tools, and rename points to its Name line", () => {
+    const { tool } = branches();
+    expect(tool("write", { path: "chats/Night Market/lore/Orla", content: "Cues: baker\n\nRuns the bakery." }).text).toContain("Created");
+    expect(tool("rename", { path: "chats/Night Market/lore/Orla", name: "Orla Finn" }).text).toContain('"Name:" line');
+    expect(tool("delete", { path: "chats/Night Market/lore/Orla" }).text).toContain("Deleted");
+  });
+});

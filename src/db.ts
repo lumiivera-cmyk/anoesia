@@ -375,6 +375,17 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE prompt_blocks_v16 RENAME TO prompt_blocks;
   CREATE INDEX prompt_blocks_chat ON prompt_blocks(chat_id, position);
   `,
+
+  // 17: messages the agent copied from one chat to another, a batch at a
+  // time, so a batch can be undone as one (Store.copyMessages).
+  `
+  CREATE TABLE IF NOT EXISTS message_copies (
+    id       TEXT PRIMARY KEY,
+    chat_id  TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,  -- where they went
+    messages TEXT NOT NULL,                      -- JSON: the copies' message ids
+    timers   TEXT NOT NULL DEFAULT '[]'          -- JSON: the chat's timers moved past them, before and after
+  );
+  `,
 ];
 
 /** Open (or create) the database at `path` and bring its layout up to date. */
