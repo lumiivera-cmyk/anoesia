@@ -26,6 +26,8 @@ export const state = {
   live: null,
   /** The last error from writing a reply, shown above the composer with "try again". */
   replyError: null,
+  /** A message to scroll to when the chat page is next shown (a search result), or null. */
+  jump: null,
 };
 
 export const $ = (id) => document.getElementById(id);

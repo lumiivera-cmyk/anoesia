@@ -10,6 +10,7 @@ import { applyBackground } from "./theme.js";
 import { openChat, showChatView, wireChat } from "./chat.js";
 import { showPrompts, wirePrompts } from "./prompts.js";
 import { wireScene } from "./scene.js";
+import { wireSearch } from "./search.js";
 import { showCards, wireCards } from "./cards.js";
 import { showSettings, wireSettings } from "./settings.js";
 import { wireTextEditor } from "./editor.js";
@@ -56,6 +57,7 @@ async function start() {
   $("toast-close").addEventListener("click", () => showError(null));
   wireChat();
   wireScene();
+  wireSearch();
   wirePrompts();
   wireCards();
   wireSettings();

@@ -66,6 +66,13 @@
           </div>
 
           <div class="composer-wrap">
+            <!-- Going through search results (js/search.js). -->
+            <div class="find-bar raised" id="find-bar" role="group" aria-label="Search results" hidden>
+              <button type="button" class="ghost press find-list" id="find-list" title="Back to the list"><span class="fb-n" id="find-where" role="status"></span><span class="meta" id="find-words"></span></button>
+              <button type="button" class="ghost press ib" id="find-older" aria-label="Older result" title="Older result"></button>
+              <button type="button" class="ghost press ib" id="find-newer" aria-label="Newer result" title="Newer result"></button>
+              <button type="button" class="ghost press ib" id="find-close" aria-label="Close search results" title="Close"></button>
+            </div>
             <div class="reply-error raised" id="reply-error" role="alert" hidden>
               <span class="err-text" data-text></span>
               <button type="button" class="btn ghost press" id="retry">try again</button>
@@ -251,6 +258,7 @@
     </dialog>
 
     <dialog class="ov dlg raised wide-dlg" id="chat-dialog" aria-labelledby="chat-dialog-title"></dialog>
+    <dialog class="ov dlg raised wide-dlg search-dlg" id="search-dialog" aria-labelledby="search-title"></dialog>
     <dialog class="ov dlg raised wide-dlg" id="bookmark-dialog" aria-labelledby="bm-title"></dialog>
     <!-- Settings: the profile and region lists, and the model list (a combobox over a listbox). -->
     <dialog class="ov menu raised pop sheet-on-phone pick-menu" id="pick-menu" aria-label="Choose"></dialog>

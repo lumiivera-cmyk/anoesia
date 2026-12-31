@@ -60,6 +60,8 @@ const LACQUER = {
     ["scene story so far", then(chat("Long run"), tap("#open-scene"))],
     ["settings from the sidebar", then(chat("Backstage"), tap('#side a[href="#/settings"]'))],
     ["agent", then(chat("Backstage"), tap("#open-agent"))],
+    ["search", then(chat("Backstage"), tap("#side [data-search]"), async (p) => { await p.locator("#search-q").fill("setlist"); await p.waitForTimeout(500); })],
+    ["search result", then(chat("Backstage"), tap("#side [data-search]"), async (p) => { await p.locator("#search-q").fill("setlist"); await p.waitForTimeout(500); }, tap("#search-list [data-hit]"))],
     ...SETTINGS(false),
     ["prompts", prompts],
     ["prompts sent", then(prompts, tap("#pv-sent"))],
@@ -89,6 +91,8 @@ const LACQUER = {
     ["scene story so far", then(chat("Long run"), tap("#open-scene"))],
     ["settings from the drawer", then(chat("Backstage"), tap("#open-drawer"), tap('#drawer a[href="#/settings"]'))],
     ["agent", then(chat("Backstage"), tap("#open-agent-phone"))],
+    ["search", then(chat("Backstage"), tap("#open-drawer"), tap("#drawer [data-search]"), async (p) => { await p.locator("#search-q").fill("setlist"); await p.waitForTimeout(500); })],
+    ["search result", then(chat("Backstage"), tap("#open-drawer"), tap("#drawer [data-search]"), async (p) => { await p.locator("#search-q").fill("setlist"); await p.waitForTimeout(500); }, tap("#search-list [data-hit]"))],
     ...SETTINGS(true),
     ["prompts", prompts],
     ["prompts preview", then(prompts, tap("#tab-preview"))],
@@ -163,7 +167,7 @@ const TEXTS = `() => { const out = [];
       const controls = await (async () => { await p.reload(); await p.waitForTimeout(300); await setup(p); return p.evaluate(eval(CONTROLS)); })();
       const seen = new Set();
       let dirty = true;
-      p.on("request", (q) => { if (q.method() !== "GET" && q.url().includes("/api/")) dirty = true; });
+      p.on("request", (q) => { if (q.method() !== "GET" && q.url().includes("/api/") && !q.url().endsWith("/api/search")) dirty = true; });
       for (const [i, label] of controls) {
         if (seen.has(label)) continue; seen.add(label);
         if (dirty) await restart();

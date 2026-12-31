@@ -29,6 +29,7 @@ import { icon } from "./icons.js";
 import { openBookmark } from "./memories.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
 import { isOffstage, openScene, stageLine, toggleStage } from "./scene.js";
+import { mark, scrollToMessage } from "./search.js";
 import { renderSide } from "./side.js";
 import { syncGlass } from "./glasslook.js";
 
@@ -77,7 +78,10 @@ function applyView(view, draw = true) {
 /** Show the chat page (called by the router). */
 export function showChatView() {
   $("enter-hint").textContent = enterHint();
-  renderChat(true);
+  const jump = state.jump;
+  state.jump = null;
+  renderChat(!jump);
+  if (jump) scrollToMessage(jump);
 }
 
 export async function newChat() {
@@ -159,6 +163,7 @@ function renderMessages(scrollToEnd) {
   }
   box.innerHTML = html;
   if (state.busy) drawLive();
+  mark();
   if (scrollToEnd || atEnd) scroller.scrollTop = scroller.scrollHeight;
   syncGlass();
 }

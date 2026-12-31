@@ -11,6 +11,7 @@ import { DEFAULT_FIELDS, type ParsedCard } from "./cards.ts";
 import { NotFoundError, ValidationError, newId } from "./errors.ts";
 import { CHAT_NOTES, DEFAULT_MAIN_PROMPT, NOW_NOTE } from "./prompt.ts";
 import { DEFAULT_STAY, LORE_TITLE, MAX_CUES, MAX_LORE, MAX_STAY, WAKES, lorePrompt, wakeOf } from "./lore.ts";
+import { searchChats, type SearchResult, type SearchText } from "./search.ts";
 import { MAX_QUOTE, MAX_WHY, MEMORIES_TITLE, RECALLS, memoriesText } from "./memories.ts";
 import { MAX_KEEP, MIN_KEEP, SUMMARY_NOTE, appendPart, coverHash, namesLost } from "./summary.ts";
 import { type Timer, checkTimer, ranOut, repliesAfter } from "./turns.ts";
@@ -703,6 +704,25 @@ export class Store {
   messages(chatId: string): Message[] {
     this.chat(chatId);
     return (this.db.query("SELECT * FROM messages WHERE chat_id = ? ORDER BY seq").all(chatId) as Row[]).map(toMessage);
+  }
+
+  /**
+   * Find messages by their exact words (src/search.ts), in the open chat or
+   * everywhere (the open chat first, then the latest used).
+   */
+  search(raw: Row): SearchResult {
+    if (typeof raw.query !== "string") throw new ValidationError("Say what to look for.");
+    if (raw.query.length > 500) throw new ValidationError("That's a long search. Keep it to 500 characters.");
+    const open = typeof raw.chatId === "string" ? this.chat(raw.chatId) : null;
+    if (!open && raw.everywhere !== true) throw new ValidationError("Say which chat to look in.");
+    const chats = [...(open ? [open] : []), ...(raw.everywhere === true ? this.chats().filter((c) => c.id !== open?.id) : [])];
+    // Only the version shown, taken out by SQLite: every version and its reasoning would be a lot to read.
+    const texts = this.db.query(
+      `SELECT id, role, created_at AS createdAt, row_number() OVER (ORDER BY seq) AS number,
+        json_extract(swipes, '$[' || min(swipe_index, json_array_length(swipes) - 1) || ']') AS content
+       FROM messages WHERE chat_id = ? ORDER BY seq`,
+    );
+    return searchChats(raw.query, chats, (id) => texts.all(id) as SearchText[]);
   }
 
   message(id: string): Message {
