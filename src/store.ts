@@ -1246,6 +1246,136 @@ export class Store {
     return { removed, storyRestored: Boolean(story && removed), loreParked };
   }
 
+  // ------------------------------------------------------------ copied messages
+
+  /** What a chat was branched from, and how many of its first messages came with it; null if it isn't a branch. */
+  branchedFrom(chatId: string): { parent: string | null; shared: number } | null {
+    const row = this.db.query("SELECT c.branch_of, c.branch_seq, p.name FROM chats c LEFT JOIN chats p ON p.id = c.branch_of WHERE c.id = ?").get(chatId) as { branch_of: string | null; branch_seq: number | null; name: string | null } | null;
+    if (!row?.branch_of) return null;
+    const shared = (this.db.query("SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND seq <= ?").get(chatId, row.branch_seq ?? 0) as { n: number }).n;
+    return { parent: row.name, shared };
+  }
+
+  /**
+   * Copy messages of another chat to the end of this one, in order: every
+   * version with its reasoning, and the bookmarked memories in them (held
+   * by whoever of their holders is in this cast). This chat's notes, cast
+   * and lore stay as they are. Returns the batch's id, for `copyText` and
+   * `removeCopy`.
+   */
+  copyMessages(toId: string, messages: Message[]): string {
+    const id = newId();
+    const cast = this.chat(toId).cast;
+    let seq = this.lastSeq(toId);
+    const rows: Row[] = [];
+    const memories: Row[] = [];
+    for (const m of messages) {
+      seq++;
+      rows.push({ ...(this.db.query("SELECT * FROM messages WHERE id = ?").get(m.id) as Row), id: newId(), chat_id: toId, seq, story: null });
+      for (const r of this.db.query("SELECT * FROM memories WHERE chat_id = ? AND seq = ? ORDER BY rowid").all(m.chatId, m.seq) as Row[]) {
+        const holders = (JSON.parse(r.holders as string) as string[]).filter((h) => cast.includes(h));
+        if (holders.length) memories.push({ ...r, id: newId(), chat_id: toId, seq, holders: JSON.stringify(holders) });
+      }
+    }
+    this.db.transaction(() => {
+      this.db.query("INSERT INTO message_copies (id, chat_id, messages) VALUES (?, ?, ?)").run(id, toId, JSON.stringify(rows.map((r) => r.id)));
+      this.placeCopy(id, rows, memories);
+    })();
+    return id;
+  }
+
+  private lastSeq(chatId: string): number {
+    return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE chat_id = ?").get(chatId) as { n: number }).n;
+  }
+
+  private copy(id: string): { chatId: string; messages: string[]; timers: { block: string; was: Timer; set: Timer }[] } {
+    const row = this.db.query("SELECT * FROM message_copies WHERE id = ?").get(id) as { chat_id: string; messages: string; timers: string } | null;
+    if (!row) throw new NotFoundError("copied messages");
+    return { chatId: row.chat_id, messages: JSON.parse(row.messages), timers: JSON.parse(row.timers) };
+  }
+
+  /** A batch's messages that are still in the chat, in order. */
+  private copyRows(id: string): Row[] {
+    const { chatId, messages } = this.copy(id);
+    return (this.db.query("SELECT * FROM messages WHERE chat_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY seq").all(chatId, JSON.stringify(messages)) as Row[]);
+  }
+
+  /** Which chat a batch of copies went to. */
+  copyChat(id: string): string {
+    return this.copy(id).chatId;
+  }
+
+  /** Put a batch's rows at the end of its chat, and its memories. */
+  private placeCopy(id: string, rows: Row[], memories: Row[]): void {
+    const { chatId } = this.copy(id);
+    // The message before them keeps the story as it stood when it was the latest, as in addMessage.
+    this.db.query("UPDATE messages SET story = ? WHERE chat_id = ? AND seq = (SELECT MAX(seq) FROM messages WHERE chat_id = ?)").run(JSON.stringify(this.storyNow(chatId)), chatId, chatId);
+    // The copies weren't written from this chat's timed blocks, so they don't use their turns up: what's left counts from after them.
+    const lastSeq = rows.at(-1)!.seq as number;
+    const timers = this.blocks(chatId).flatMap((b) => (b.timer !== null && b.left ? [{ block: b.id, was: this.timer(b.id)!, set: { length: b.left, from: lastSeq } }] : []));
+    for (const r of rows) this.insertRow("messages", r);
+    for (const r of memories) this.insertRow("memories", r);
+    for (const t of timers) this.setTimer(t.block, t.set);
+    this.db.query("UPDATE message_copies SET timers = ? WHERE id = ?").run(JSON.stringify(timers), id);
+    // Rewinding to one of the copies goes back to this chat's story as it stands now, not the other chat's.
+    const story = JSON.stringify(this.storyNow(chatId));
+    const save = this.db.query("UPDATE messages SET story = ? WHERE id = ?");
+    for (const r of rows.slice(0, -1)) save.run(story, r.id as string);
+    this.touch(chatId);
+  }
+
+  private insertRow(table: "messages" | "memories", row: Row): void {
+    const keys = Object.keys(row);
+    this.db.query(`INSERT INTO ${table} (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`).run(...(keys.map((k) => row[k]) as (string | number | null)[]));
+  }
+
+  /**
+   * A batch of copies as the change log shows it: a line for each message,
+   * then a fingerprint of their whole text, and whether the story went on
+   * after them (so undoing the copy then asks first). Null once they're gone.
+   */
+  copyText(id: string): string | null {
+    const messages = this.copyRows(id).map(toMessage);
+    if (!messages.length) return null;
+    const lines = messages.map((m) => {
+      const flat = m.content.replace(/\s+/g, " ").trim();
+      return `${m.role === "user" ? "user" : "narrator"}: ${flat.length > 160 ? flat.slice(0, 159) + "…" : flat}`;
+    });
+    const later = this.lastSeq(messages[0]!.chatId) > messages.at(-1)!.seq ? "\n(The story went on after these.)" : "";
+    return `${lines.join("\n")}\n\n(${messages.length} message${messages.length === 1 ? "" : "s"}, fingerprint ${coverHash(messages)})${later}`;
+  }
+
+  /** Take a batch of copies out again; returns what `restoreCopy` needs to put them back. */
+  removeCopy(id: string): Row {
+    const { chatId, timers } = this.copy(id);
+    const rows = this.copyRows(id);
+    const seqs = JSON.stringify(rows.map((r) => r.seq));
+    const memories = this.db.query("SELECT * FROM memories WHERE chat_id = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY rowid").all(chatId, seqs) as Row[];
+    this.db.transaction(() => {
+      for (const r of memories) this.db.query("DELETE FROM memories WHERE id = ?").run(r.id as string);
+      for (const r of rows) this.db.query("DELETE FROM messages WHERE id = ?").run(r.id as string);
+      for (const t of timers) {
+        const now = this.timer(t.block);
+        if (now?.length === t.set.length && now.from === t.set.from) this.setTimer(t.block, t.was);
+      }
+      this.pullTimersBack(chatId);
+      const last = this.lastSeq(chatId);
+      // The message before them is the latest again: its story is the chat's own notes.
+      if (rows.length && last < (rows[0]!.seq as number)) this.db.query("UPDATE messages SET story = NULL WHERE chat_id = ? AND seq = ?").run(chatId, last);
+      this.db.query("UPDATE chats SET summary_through = ? WHERE id = ? AND summary_through > ?").run(last, chatId, last);
+    })();
+    this.touch(chatId);
+    return { rows, memories };
+  }
+
+  /** Put a removed batch back where it was, if nothing was written there since. */
+  restoreCopy(id: string, removed: Row): void {
+    const { chatId } = this.copy(id);
+    const rows = removed.rows as Row[];
+    if (this.lastSeq(chatId) >= (rows[0]!.seq as number)) throw new ValidationError(`${this.chat(chatId).name} has gone on since these messages were taken out, so they can't go back in their place. Copy them again instead.`);
+    this.db.transaction(() => this.placeCopy(id, rows, removed.memories as Row[]))();
+  }
+
   deleteMessage(id: string): void {
     const m = this.message(id);
     this.db.transaction(() => {

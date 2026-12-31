@@ -97,8 +97,8 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   (one "Name: onstage" or "Name: offstage" line each, to read or flip), and its own files under `agent/`
   (`index.md`, read at the start of every session; `personality.md`;
   `notes/` for drafts; `chats/<chat>/` for each chat). Its tools: list, read,
-  grep, edit (find and replace), write, delete, preview the prompt, fill
-  macros, count tokens, ask you a question with choices, remember a note, and
+  grep, edit (find and replace), write, delete, copy messages between chats,
+  preview the prompt, fill macros, count tokens, ask you a question with choices, remember a note, and
   list or revert its changes. It changes your things only when you ask.
   Every change is logged with its text before and after, shown as a diff
   under the turn that made it, and can be reverted one at a time or a whole
@@ -118,6 +118,12 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   rewinding gives the turns back. Once done, the words stay; "send again" or
   new words start the count over. The agent can set a timer or rename a block
   too, and both can be reverted.
+- **A scene from another branch**: ask the agent to copy a run of messages
+  ("bring 535 to 550 of branch 14 in here"). They go to the end of the chat
+  with every version, their reasoning and their bookmarks; the chat's notes,
+  lore and cast stay its own, and timed notes don't lose turns to them. It's
+  one change, so one revert takes them all out again. Messages both branches
+  already share are refused.
 - **Each chat's own agent** ("<chat>'s agent" at the top of the agent panel):
   the same tools, bound to one chat, with its own personality
   (`agent/chats/<chat>/personality.md`, yours to rewrite) and a notebook for

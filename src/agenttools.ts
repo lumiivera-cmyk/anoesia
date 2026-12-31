@@ -37,13 +37,13 @@ export const TOOL_SPECS: ToolSpec[] = [
   tool(
     "list",
     "List what's in a folder. Top folders: cards/, prompt/, chats/, agent/. Folders end with /. Each entry has a short note (a message's author and first words, a block's role and depth, a file's size).",
-    { path: str("The folder, e.g. 'chats/Night Market/messages/'. Empty for the top.") },
+    { path: str("The folder, e.g. 'chats/Night Market/messages/', or 'chats/Night Market/messages/12-20' for part of a long chat. Empty for the top.") },
   ),
   tool(
     "read",
     "Read the text at a path: a card field, the main prompt, a message, a prompt block, or one of your files. Long texts can be read a range of lines at a time.",
     {
-      path: str("e.g. 'cards/Rumi Kang/Description', 'chats/Night Market/messages/12', 'agent/notes/draft.md'"),
+      path: str("e.g. 'cards/Rumi Kang/Description', 'chats/Night Market/messages/12', 'chats/Night Market/messages/12-20' (several messages at once), 'agent/notes/draft.md'"),
       start_line: int("First line to read (1-based). Optional."),
       end_line: int("Last line to read. Optional."),
     },
@@ -73,13 +73,13 @@ export const TOOL_SPECS: ToolSpec[] = [
   ),
   tool(
     "write",
-    "Replace a whole text, or create one: a file under agent/, a custom field on a card ('cards/<card>/<new field>'), or a chat's own prompt block ('chats/<chat>/blocks/<new title>'). Use edit for small changes to existing text. Only change the person's cards, prompts and chats when asked; your own files under agent/ are yours. Logged and revertable.",
+    "Replace a whole text, or create one: a file under agent/, a custom field on a card ('cards/<card>/<new field>'), a chat's own prompt block ('chats/<chat>/blocks/<new title>'), or a lore note ('chats/<chat>/lore/<new name>'). Use edit for small changes to existing text. Only change the person's cards, prompts and chats when asked; your own files under agent/ are yours. Logged and revertable.",
     { path: str("Where."), content: str("The whole text.") },
     ["path", "content"],
   ),
   tool(
     "delete",
-    "Delete one of your files, a card's custom field, or a chat's own prompt block. Only when asked. Logged and revertable.",
+    "Delete one of your files, a card's custom field, a chat's own prompt block, or a lore note. Only when asked. Logged and revertable.",
     { path: str("What to delete.") },
     ["path"],
   ),
@@ -94,6 +94,17 @@ export const TOOL_SPECS: ToolSpec[] = [
     "Send a block for the next N replies only, then stop by itself: for a beat that should play once ('the door buzzes' in Right now, or in a nudge) and not repeat. Works on Right now and a chat's own blocks. Rerolling a reply sends the same notes again without using up another turn. Once it has run out the block keeps its text but isn't sent; writing new text in it, or setting the timer again, starts it over. Only when asked. Logged and revertable.",
     { path: str("The block, e.g. 'chats/Night Market/blocks/Right now'."), replies: int("How many replies to send it for, from the next one. 1: the next reply only. 0: no timer, sent every time.") },
     ["path", "replies"],
+  ),
+  tool(
+    "copy_messages",
+    "Copy a run of messages from one chat to the end of another, in one go: for keeping a scene from a sibling branch. Every version comes along with its reasoning, and so do bookmarked memories. The other chat keeps its own notes, lore, cast and blocks, and nothing changes in the chat they come from. Refuses messages the other chat already has. Only when asked. Logged as one change and revertable.",
+    {
+      from: str("The chat to copy from."),
+      first: int("The first message to copy, by its number in that chat."),
+      last: int("The last message to copy, by its number in that chat. The same as first for one message."),
+      to: str("The chat they go to the end of. Default: the open chat."),
+    },
+    ["from", "first", "last"],
   ),
   tool(
     "preview_prompt",
@@ -299,6 +310,20 @@ const TOOLS: Record<string, (args: Args, env: ToolEnv) => ToolResult> = {
     const replies = args.replies as number;
     const edit = env.ws.setTimer(text(args.path, "path"), replies || null, env.ctx);
     return { text: `${edit.path} is sent ${replies === 0 ? "with every reply" : replies === 1 ? "with the next reply only" : `with the next ${replies} replies`}. Change id: ${edit.id}.`, edits: [edit] };
+  },
+
+  copy_messages(args, env) {
+    const { first, last } = args;
+    if (!Number.isInteger(first) || !Number.isInteger(last)) throw new Error("first and last must be message numbers.");
+    const done = env.ws.copyMessages(text(args.from, "from"), first as number, last as number, chatOf(env, args.to), env.ctx);
+    const { edit, from, to, before, copied, start, memories } = done;
+    const n = copied.length;
+    const lines = [`Copied ${n} message${n === 1 ? "" : "s"} from ${from.name} (${first}${n > 1 ? ` to ${last}` : ""}) to the end of ${to.name}, now ${edit.path}.${memories ? ` ${memories} bookmarked memor${memories === 1 ? "y" : "ies"} came along.` : ""} Change id: ${edit.id}.`];
+    if (before) {
+      lines.push(`The join: message ${start - 1} is the ${before.role === "user" ? "person's" : "narrator's"}, message ${start} is the ${copied[0]!.role === "user" ? "person's" : "narrator's"}.${before.role === copied[0]!.role ? " Two in a row from the same side: tell the person." : ""} Read both to see that the scene carries over.`);
+    }
+    lines.push(`${to.name}'s notes, lore and who's onstage weren't touched. Check that they fit where the story stands now, and say what looks out of date.`);
+    return { text: lines.join("\n"), edits: [edit] };
   },
 
   delete(args, env) {
