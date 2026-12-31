@@ -54,6 +54,13 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
 - **Send, edit, regenerate, delete**, and versions: regenerating keeps the
   earlier reply as another version you can go back to. Send with an empty box
   lets the narrator go on.
+- **Search** (the button beside "new chat"): finds messages by the exact words
+  you type, in this chat or in all of them. Nothing fuzzy; only capitals and
+  curly or straight quotes don't matter, and the asterisks of italics are
+  skipped unless you type one. It reads the version shown of each message. A
+  tap goes to the message with the words marked, and a bar over the composer
+  steps to the older and newer ones. A message copied into several branches
+  is listed once.
 - **Preview**: exactly what the model gets next, block by block (with each
   block's role and source) or as sent.
 - **Settings**, a page of its own (the sidebar's Settings, or the chats

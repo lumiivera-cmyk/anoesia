@@ -650,6 +650,8 @@ export function createApp(config: Config): App {
         return json({ ok: true });
       }
     }
+    // Search: the messages that hold these exact words (src/search.ts). A POST, so the words stay out of address logs.
+    if (path === "/api/search" && method === "POST") return json(store.search(await body()));
     // Bookmarked memories (src/memories.ts): passages a character holds, sent through "What comes to mind".
     if ((p = m("/api/chats/:id/memories"))) {
       if (method === "GET") return json(store.memories(p[0]!));

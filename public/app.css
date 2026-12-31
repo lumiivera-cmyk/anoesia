@@ -63,6 +63,8 @@ dialog.glass{background-color:rgba(10,9,14,.94)}
 .brand-gems .gem-pink{box-shadow:0 0 6px rgba(255,79,216,.8)!important}
 .brand [data-close-drawer]{margin-left:auto}
 .new-chat{height:44px;border:0;border-radius:14px;display:flex;align-items:center;gap:8px;padding:0 14px;font-weight:700;font-size:var(--fs-sm);flex:none}
+.side-top{display:flex;gap:8px;flex:none}
+.side-top .new-chat{flex:1;white-space:nowrap}
 .chats{display:flex;flex-direction:column;gap:4px;flex:1;min-height:0;overflow:auto}
 .chats .eyebrow{padding:6px 6px 4px}
 .chat-rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
@@ -157,7 +159,7 @@ button.chip{border:0;font-family:inherit;color:var(--ink-1);cursor:pointer}
 .empty .disp{font-size:var(--fs-lg)}
 .empty .meta{font-size:var(--fs-sm);line-height:20px;color:var(--ink-3)}
 .composer-wrap{padding:10px 32px max(18px,env(safe-area-inset-bottom));flex:none}
-.composer,.reply-error{max-width:680px;margin:0 auto;box-sizing:border-box}
+.composer,.reply-error,.find-bar{max-width:680px;margin:0 auto;box-sizing:border-box}
 .composer{border-radius:20px;padding:12px 12px 10px 18px}
 .composer textarea{display:block;width:100%;box-sizing:border-box;resize:none;border:0;background:transparent;font-size:var(--fs-lg);line-height:1.6;color:var(--ink-2);padding:2px 0 6px;max-height:40vh;outline-offset:6px}
 .composer-row{display:flex;align-items:center;gap:8px}
@@ -169,6 +171,38 @@ button.chip{border:0;font-family:inherit;color:var(--ink-1);cursor:pointer}
 .reply-error{display:flex;align-items:center;gap:8px;border-radius:16px;padding:6px 6px 6px 16px;margin-bottom:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 0 0 1.5px rgba(255,90,140,.45),0 8px 16px rgba(0,0,0,.55)}
 .err-text{flex:1;min-width:0;font-size:var(--fs-sm);line-height:20px;color:var(--danger-ink)}
 #retry{color:var(--blue-ink)}
+
+/* search (js/search.js): the box, its list, the bar over the composer, and the found words */
+dialog.search-dlg{height:min(720px,calc(100dvh - 24px))}
+.search-top{display:flex;gap:10px;padding:2px 22px 0;flex:none}
+.search-top .find{flex:1;min-width:0}
+.search-top input::-webkit-search-cancel-button{display:none}
+.search-top .seg{flex:none}
+.search-top .seg button{height:38px}
+.search-top .seg button[aria-pressed="true"]{background:var(--seg-on);color:var(--ink-1);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 2px 6px rgba(0,0,0,.6)}
+.search-top .seg button:disabled{opacity:.45}
+.search-count{margin:0;padding:10px 24px 8px;flex:none}
+.search-list{flex:1;min-height:0;overflow:auto;padding:0 12px 16px;overscroll-behavior:contain}
+.search-list h3{margin:0;padding:12px 12px 4px}
+.search-list ul{list-style:none;margin:0;padding:0}
+.found-row{display:flex;flex-direction:column;gap:3px;width:100%;box-sizing:border-box;padding:10px 12px;border:0;border-radius:14px;background:transparent;text-align:left;font-family:inherit;color:var(--ink-2);cursor:pointer}
+.found-row:hover,.found-row.is-on{background:var(--ghost-hover)}
+.found-text{font-size:var(--fs-md);line-height:22px;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.found-row mark,::highlight(found){background-color:var(--violet-ink);color:var(--on-violet);text-shadow:none}
+.found-row mark{border-radius:3px}
+.find-bar{display:flex;align-items:center;gap:2px;border-radius:16px;padding:4px;margin-bottom:10px}
+.find-bar[hidden]{display:none}
+.find-bar .ib{flex:none;width:44px;height:44px}
+.find-bar [aria-disabled="true"]{opacity:.45;cursor:default}
+.find-list{flex:1;min-width:0;height:44px;display:flex;align-items:center;gap:10px;padding:0 12px;border:0;border-radius:12px;font-family:inherit;color:var(--ink-1);cursor:pointer;text-align:left}
+.find-list .fb-n{flex:none;font-size:var(--fs-sm);font-weight:700}
+.find-list .meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:899px){
+  .search-top{flex-direction:column;padding:2px 14px 0}
+  .search-top .find{flex:none}
+  .search-top .seg button{flex:1;height:44px}
+  .search-list{padding:0 4px 12px}
+}
 
 /* chat on a phone: the board's header, the messages fading under it, the composer at the bottom */
 @media (max-width:899px){

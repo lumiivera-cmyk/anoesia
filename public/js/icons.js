@@ -26,6 +26,7 @@ export const icon = {
   left: (s = 16) => svg(s, '<path d="M15 6l-6 6 6 6"/>', { width: 2 }),
   right: (s = 16) => svg(s, '<path d="M9 6l6 6-6 6"/>', { width: 2 }),
   down: (s = 18) => svg(s, '<path d="M6 9l6 6 6-6"/>', { width: 2 }),
+  up: (s = 18) => svg(s, '<path d="M6 15l6-6 6 6"/>', { width: 2 }),
   caret: () => svg(10, '<path d="M6 9l6 6 6-6"/>', { width: 3 }),
   branch: (s = 17) => svg(s, '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-10.5 8.5"/>'),
   lore: (s = 17) => svg(s, '<path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5Z"/><path d="M12 6.5v13"/>'),
