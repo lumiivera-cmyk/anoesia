@@ -61,6 +61,9 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   tap goes to the message with the words marked, and a bar over the composer
   steps to the older and newer ones. A message copied into several branches
   is listed once.
+- **Korean, read aloud**: tap a word in Hangul in a story message to see how
+  it sounds (합니다, hamnida). It follows pronunciation, not spelling; it
+  doesn't translate. It runs in the browser, and nothing is sent anywhere.
 - **Preview**: exactly what the model gets next, block by block (with each
   block's role and source) or as sent.
 - **Settings**, a page of its own (the sidebar's Settings, or the chats
