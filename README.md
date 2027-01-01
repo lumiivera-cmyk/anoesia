@@ -62,7 +62,9 @@ Pieces are lifted from [Amaedori](https://github.com/lumiivera-cmyk/amaedori)
   steps to the older and newer ones. A message copied into several branches
   is listed once.
 - **Preview**: exactly what the model gets next, block by block (with each
-  block's role and source) or as sent.
+  block's role and source) or as sent. **Export prompt** gives it as plain
+  text to copy or save, with the chat history included, as a
+  `[placeholder]`, or left out.
 - **Settings**, a page of its own (the sidebar's Settings, or the chats
   drawer on a phone), in four sections, each with a live one-line summary
   in the section list:
