@@ -11,6 +11,7 @@ import { openChat, showChatView, wireChat } from "./chat.js";
 import { showPrompts, wirePrompts } from "./prompts.js";
 import { wireScene } from "./scene.js";
 import { wireSearch } from "./search.js";
+import { wireReading } from "./reading.js";
 import { showCards, wireCards } from "./cards.js";
 import { showSettings, wireSettings } from "./settings.js";
 import { wireTextEditor } from "./editor.js";
@@ -58,6 +59,7 @@ async function start() {
   wireChat();
   wireScene();
   wireSearch();
+  wireReading();
   wirePrompts();
   wireCards();
   wireSettings();

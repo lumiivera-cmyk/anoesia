@@ -675,6 +675,14 @@ dialog.mpick[open]{display:flex}
   .mpick ul{max-height:none;flex:1;min-height:0}
   dialog.pick-menu{width:100%}
 }
+/* how a Korean word sounds (js/reading.js): a popover, so it sits over everything */
+.reading{position:fixed;inset:auto;margin:0;box-sizing:border-box;max-width:min(360px,calc(100vw - 16px));padding:10px 16px 12px;border:0;border-radius:16px;background:var(--ground);color:var(--ink-1);text-align:center;overflow-wrap:anywhere;box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 0 0 1px rgba(255,255,255,.16),0 18px 40px rgba(0,0,0,.7)}
+.reading>span{display:block}
+.reading>[hidden]{display:none}
+.reading-word{font-size:var(--fs-sm);color:var(--violet-ink)}
+.reading-sound{font-size:var(--fs-lg);font-weight:700;line-height:1.35}
+.reading-split{font-size:var(--fs-sm);color:var(--ink-3)}
+::highlight(reading){background-color:var(--violet-ink);color:var(--on-violet);text-shadow:none}
 /* the toast */
 .toast{position:fixed;z-index:20;left:50%;bottom:max(20px,env(safe-area-inset-bottom));translate:-50% 0;max-width:min(560px,calc(100vw - 24px));box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 16px;border-radius:16px;font-size:var(--fs-sm);line-height:20px;color:var(--danger-ink);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 0 0 1.5px rgba(255,90,140,.45),0 18px 40px rgba(0,0,0,.7)}
 
