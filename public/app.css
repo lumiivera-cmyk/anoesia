@@ -456,7 +456,7 @@ dialog.pop::backdrop{background:transparent}
 /* the drawer */
 .drawer{position:fixed;inset:0 auto 0 0;width:316px;max-width:88vw;height:100dvh;border-radius:0 26px 26px 0;box-shadow:1px 0 0 rgba(255,255,255,.08),20px 0 50px rgba(0,0,0,.6)}
 .drawer-in{height:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;padding:max(18px,env(safe-area-inset-top)) 18px max(18px,env(safe-area-inset-bottom))}
-.drawer[open]{animation:slide-right .2s ease-out}
+.drawer[open]{animation:slide-right .13s ease-out}
 @keyframes slide-right{from{translate:-100% 0}}
 @keyframes slide-up{from{translate:0 100%}}
 @media (prefers-reduced-motion:reduce){.drawer[open],dialog[open]{animation:none!important}}
@@ -573,7 +573,7 @@ dialog.scene-menu{width:340px;padding:6px;max-height:min(80dvh,600px);overflow:a
 #role-menu button[aria-checked="true"]{background:var(--ghost-hover)}
 #role-menu .role{pointer-events:none}
 @media (max-width:899px){
-  dialog.sheet-on-phone{inset:auto 0 0 0!important;width:100%;max-width:none;border-radius:26px 26px 0 0!important;padding:18px 12px max(12px,env(safe-area-inset-bottom))!important;animation:slide-up .2s ease-out}
+  dialog.sheet-on-phone{inset:auto 0 0 0!important;width:100%;max-width:none;border-radius:26px 26px 0 0!important;padding:18px 12px max(12px,env(safe-area-inset-bottom))!important;animation:slide-up .13s ease-out}
 }
 /* a message's actions on a phone: the message lifted, the menu under it */
 dialog.msg-menu{inset:auto 10px max(16px,env(safe-area-inset-bottom)) 10px;width:auto;background:transparent;box-shadow:none;padding:0;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
@@ -671,7 +671,7 @@ dialog.mpick[open]{display:flex}
 .mpick .none{margin:6px 12px 10px}
 .mpick .count{padding:8px 12px 4px;border-top:1px solid rgba(255,255,255,.08)}
 @media (max-width:899px){
-  dialog.mpick{inset:auto 0 0 0!important;width:100%;max-width:none;height:min(600px,86dvh);border-radius:26px 26px 0 0;padding:16px 12px max(12px,env(safe-area-inset-bottom));animation:slide-up .2s ease-out}
+  dialog.mpick{inset:auto 0 0 0!important;width:100%;max-width:none;height:min(600px,86dvh);border-radius:26px 26px 0 0;padding:16px 12px max(12px,env(safe-area-inset-bottom));animation:slide-up .13s ease-out}
   .mpick ul{max-height:none;flex:1;min-height:0}
   dialog.pick-menu{width:100%}
 }

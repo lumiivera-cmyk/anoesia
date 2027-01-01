@@ -41,7 +41,7 @@
 import { $, api, attempt, cardById, escapeHtml, fitText, gem, listNames, state } from "./core.js";
 import { icon } from "./icons.js";
 import { isAwake, loreHtml, loreState } from "./lore.js";
-import { confirmDialog, openOverlay, place } from "./overlay.js";
+import { closeOverlay, confirmDialog, openOverlay, place } from "./overlay.js";
 import { canBeTimed, ranOut, timerAsked, timerHtml } from "./timer.js";
 
 /** What each note is for, shown in it while it's empty. */
@@ -108,23 +108,63 @@ export function stageLine(cardId) {
 
 export async function openScene(opener) {
   if (!state.chat) return;
-  await flushAll();
-  if (!(await reload())) return;
   anchor = opener;
-  menu().replaceChildren(); // fresh from the server, not what an earlier visit left typed
-  render();
-  openOverlay(menu(), { opener, anchor: opener, focus: "[data-stage], [data-text]", onClose: () => void flushAll() });
-  fit();
+  const show = () => {
+    menu().replaceChildren(); // what's known now, not what an earlier visit left typed
+    render();
+    openOverlay(menu(), { opener, anchor: opener, focus: "[data-stage], [data-text]", onClose: () => void flushAll() });
+    fit();
+  };
+  const unsaved = timers.size || inflight.size;
+  if (loadedFor !== state.chatId || unsaved) {
+    await flushAll();
+    if (await reload()) show();
+    return;
+  }
+  // Open at once with what was loaded before, and look for news meanwhile. Until
+  // it's in, texts can't be typed in and taps wait (see onClick), so nothing old is saved over something new.
+  const before = snapshot();
+  show();
+  for (const box of menu().querySelectorAll("[data-text]")) box.readOnly = true;
+  const mine = (checking = reload());
+  const ok = await mine;
+  if (checking === mine) checking = null;
+  if (!menu().open) return;
+  if (!ok) return closeOverlay(menu());
+  if (snapshot() === before) {
+    for (const box of menu().querySelectorAll("[data-text]")) box.readOnly = false;
+    return;
+  }
+  const top = menu().scrollTop;
+  const active = document.activeElement;
+  const again = active?.dataset.stage ? `[data-stage="${CSS.escape(active.dataset.stage)}"]` : active?.id && menu().contains(active) ? `#${CSS.escape(active.id)}` : "[data-stage], [data-text]";
+  menu().replaceChildren();
+  redraw();
+  menu().querySelector(again)?.focus({ preventScroll: true });
+  menu().scrollTop = top;
 }
 
-async function reload() {
-  const [all, sum, mems, notesOfLore] = await Promise.all([
-    attempt(() => api("GET", `/api/chats/${state.chatId}/blocks`)),
-    attempt(() => api("GET", `/api/chats/${state.chatId}/summary`)),
-    attempt(() => api("GET", `/api/chats/${state.chatId}/memories`)),
-    attempt(() => api("GET", `/api/chats/${state.chatId}/lore`)),
-  ]);
-  if (!all || !sum || !mems || !notesOfLore) return false;
+/** The chat the menu's contents were last loaded for, and the look for news under way while it's open. */
+let loadedFor = null;
+let checking = null;
+
+const snapshot = () => JSON.stringify([blocks, summary, memories, lore]);
+
+/** Load the open chat's scene ahead of time, so the menu opens at once. Quiet when it fails: opening tries again. */
+function warm() {
+  loadedFor = null;
+  clearTimeout(warmTimer);
+  if (state.chatId) warmTimer = setTimeout(() => !menu().open && loadedFor !== state.chatId && reload(true), 400);
+}
+let warmTimer = 0;
+
+async function reload(quiet = false) {
+  const chatId = state.chatId;
+  const get = (what) => (quiet ? api("GET", `/api/chats/${chatId}/${what}`).catch(() => null) : attempt(() => api("GET", `/api/chats/${chatId}/${what}`)));
+  const [all, sum, mems, notesOfLore] = await Promise.all(["blocks", "summary", "memories", "lore"].map(get));
+  if (!all || !sum || !mems || !notesOfLore || state.chatId !== chatId) return false;
+  if (quiet && loadedFor === chatId) return true; // the menu was opened meanwhile, and has newer
+  loadedFor = chatId;
   lore = notesOfLore;
   blocks = all.filter((b) => b.kind === "note" || isNudge(b) || b.kind === "memories" || b.kind === "lore");
   memories = mems;
@@ -407,6 +447,10 @@ async function refreshTimers() {
 }
 
 async function onClick(e) {
+  if (checking) {
+    await checking;
+    if (!e.target.isConnected) return; // it was redrawn: what you tapped may have changed
+  }
   if (await onTimer(e)) return;
   if (await onSummary(e)) return;
   if (await onMemory(e)) return;
@@ -636,8 +680,12 @@ export function wireScene() {
   $("open-scene").insertAdjacentHTML("afterbegin", icon.text(18));
   menu().addEventListener("click", onClick);
   menu().addEventListener("input", onInput);
-  menu().addEventListener("change", onTimer);
+  menu().addEventListener("change", async (e) => {
+    if (checking) await checking;
+    if (e.target.isConnected) await onTimer(e);
+  });
   document.addEventListener("anoesia:reply-done", refreshTimers);
+  document.addEventListener("anoesia:chat-opened", warm);
   menu().addEventListener("focusout", (e) => {
     const box = e.target.closest?.("[data-text]");
     if (box && timers.has(box.dataset.text)) void save(box.dataset.text, box.value);

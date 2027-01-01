@@ -156,6 +156,18 @@ const SCENE_SHIFT = `<div class="scene-shift" role="separator" aria-label="Scene
  * visuals.js) are drawn, cleaned, in a box of their own.
  */
 export function formatText(text) {
+  const known = formatted.get(text);
+  if (known !== undefined) return known;
+  const html = toHtml(text);
+  if (formatted.size >= 400) formatted.delete(formatted.keys().next().value);
+  formatted.set(text, html);
+  return html;
+}
+
+/** Texts already turned into HTML, so a redraw doesn't do it again. */
+const formatted = new Map();
+
+function toHtml(text) {
   return splitVisuals(text)
     .map((part) => (part.kind === "visual" ? `<div class="visual${part.closed ? "" : " drawing"}" role="img" aria-label="${escapeHtml(visualWords(part.text))}"><div class="visual-in">${sanitizeVisual(part.text)}</div></div>` : formatProse(part.text)))
     .filter(Boolean)
