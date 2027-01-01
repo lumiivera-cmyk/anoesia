@@ -479,7 +479,11 @@ export function createApp(config: Config): App {
   }
 
   function chatView(chatId: string) {
-    return { chat: store.chat(chatId), messages: store.messages(chatId), busy: running.has(chatId), summary: summaryView(chatId) };
+    const messages = store.messages(chatId);
+    // The last reply's other versions are the ones flipped through: their reasoning comes along, so a flip shows it at once.
+    const last = messages.at(-1);
+    if (last && last.swipes.length > 1) last.reasonings = store.reasonings(last.id);
+    return { chat: store.chat(chatId), messages, busy: running.has(chatId), summary: summaryView(chatId) };
   }
 
   /** A reply's answer to a plain (not streamed) request: the chat once the reply is saved, or with the error. */

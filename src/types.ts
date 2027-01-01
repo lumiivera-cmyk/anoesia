@@ -116,6 +116,8 @@ export interface Message {
   swipeIndex: number;
   /** The thinking model's reasoning behind the version shown ("" when there was none). Never sent to the model. */
   reasoning: string;
+  /** The reasoning behind every version: only on the last message of an opened chat. */
+  reasonings?: string[];
   /** The profile and model that wrote the version shown ("" for yours). */
   profileId: string;
   model: string;

@@ -233,8 +233,10 @@ export function createGlassLayer(screenEl, wallpaperImg, settings = {}) {
 
   /** Read layout: the canvas size, where the photo sits, and every element's box. Once per layout, never per frame. */
   function doMeasure() {
-    dirty = false;
     if (!alive) return;
+    // Hidden with its page: keep the canvas as it is, and measure when it's back.
+    if (!screenEl.clientWidth || !screenEl.clientHeight) return;
+    dirty = false;
     const sr = screenEl.getBoundingClientRect();
     const x0 = sr.left + screenEl.clientLeft;
     const y0 = sr.top + screenEl.clientTop;
@@ -282,6 +284,7 @@ export function createGlassLayer(screenEl, wallpaperImg, settings = {}) {
     queued = 0;
     if (!gl || lost || !alive) return;
     if (dirty) doMeasure();
+    if (dirty) return;
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0, 0, 0, 0);

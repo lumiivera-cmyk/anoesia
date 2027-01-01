@@ -702,6 +702,8 @@ describe("streaming a reply", () => {
     const regen = await events(await app.fetch(new Request(`http://127.0.0.1/api/chats/${chat.id}/regenerate?stream=1`, { method: "POST" })));
     const last = regen.at(-1).messages.at(-1);
     expect(last).toMatchObject({ content: "Ada nods.", reasoning: "Try again.", swipeIndex: 1 });
+    // The last message brings every version's reasoning, so flipping shows it at once.
+    expect(last.reasonings).toEqual(["She is tired; keep it short.", "Try again."]);
     const first = (await call("PATCH", `/api/messages/${last.id}`, { swipeIndex: 0 })).data;
     expect(first).toMatchObject({ content: "Ada looks up.", reasoning: "She is tired; keep it short." });
   });

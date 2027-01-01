@@ -8,7 +8,7 @@ import { $, api, escapeHtml, fmt, go, personaOf, showError, state, timeLabel } f
 import { needleOf, places } from "./find.js";
 import { icon } from "./icons.js";
 import { closeOverlay, openOverlay } from "./overlay.js";
-import { openChat } from "./chat.js";
+import { bringMessage, openChat } from "./chat.js";
 
 /** The last search, kept so opening the box again brings it back. */
 const last = { query: "", everywhere: false, result: null, error: null, scroll: 0 };
@@ -124,6 +124,7 @@ async function goTo(index) {
 
 /** Scroll the chat to a message, to the found words when they can be seen. Returns whether it's there. */
 export function scrollToMessage(id) {
+  bringMessage(id);
   const article = $("messages").querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (!article) return false;
   const words = mark()?.getBoundingClientRect();

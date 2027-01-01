@@ -100,6 +100,7 @@ function watchSizes() {
   const foot = view.querySelector(".composer-wrap");
   const scroller = $("messages-scroll");
   const set = () => {
+    if (!head.offsetHeight) return; // another page is showing
     const end = atEnd;
     view.style.setProperty("--glass-head", `${head.offsetHeight}px`);
     view.style.setProperty("--glass-foot", `${foot.offsetHeight}px`);
@@ -148,10 +149,11 @@ function syncBubbles() {
   }
   const msgs = [...box.querySelectorAll(":scope > .msg")];
   const keyOf = (m) => (m.classList.contains("live") ? "live" : m.dataset.id);
-  const keys = new Set(msgs.map(keyOf));
+  // All of the chat's messages, on the page or not: one you scroll back to isn't new.
+  const keys = new Set(state.messages.map((m) => m.id));
   if (layer) {
-    layer.clear();
-    for (const m of msgs) layer.register(m, { radii: m.classList.contains("you") ? [18, 18, 6, 18] : [18, 18, 18, 6] });
+    layer.measure(); // lets go of the ones that left
+    for (const m of msgs) if (!layer.has(m)) layer.register(m, { radii: m.classList.contains("you") ? [18, 18, 6, 18] : [18, 18, 18, 6] });
     // A new message lands: your post when you send it, a reply when it's done (not when it starts).
     if (seen.chat === state.chatId) {
       for (const m of msgs) {
@@ -176,7 +178,8 @@ export function syncGlass() {
   const chatShown = (root.dataset.view ?? "chat") === "chat" && !$("view-chat").hidden;
   if (preview && root.dataset.view !== "settings") previewGlass(null);
   if (!on || !chatShown) {
-    if (controls.length || layer || sizes) teardown();
+    // On another page the glass only waits: building it again (shaders, the photo's texture) made coming back slow.
+    if (!on && (controls.length || layer || sizes)) teardown();
     devSync();
     return;
   }
@@ -262,7 +265,7 @@ function devSync() {
   el.innerHTML = `<button type="button" class="vfd press" aria-expanded="false" aria-controls="glass-dev-pop" title="Frames per second (developer)"><span data-fps>--</span><span class="vfd-u">fps</span></button>
     <div class="gd-pop raised" id="glass-dev-pop" hidden>
       <p class="eyebrow">FPS test</p>
-      <p class="meta">Scrolls this chat to the top and back for 6 seconds, with glass off and then on.</p>
+      <p class="meta">Scrolls through the messages on the page and back for 6 seconds, with glass off and then on.</p>
       <button type="button" class="btn raised press" data-run>run the test</button>
       <div class="gd-out" role="status" aria-live="polite"></div>
     </div>`;
@@ -284,6 +287,7 @@ async function runTest(button, out) {
     return;
   }
   button.disabled = true;
+  scroller.dataset.hold = "1"; // no messages added or let go while it scrolls (chat.js)
   out.innerHTML = `<p class="meta">Running… keep your hands off the screen.</p>`;
   const rows = [];
   const fmt = (n) => Math.round(n);
@@ -297,6 +301,7 @@ async function runTest(button, out) {
     }
   } finally {
     forced = null;
+    delete scroller.dataset.hold;
     syncGlass();
     button.disabled = false;
   }

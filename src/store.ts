@@ -731,6 +731,13 @@ export class Store {
     return toMessage(row);
   }
 
+  /** The reasoning behind every version of a message. */
+  reasonings(id: string): string[] {
+    const row = this.db.query("SELECT reasonings, json_array_length(swipes) AS n FROM messages WHERE id = ?").get(id) as { reasonings: string; n: number } | null;
+    if (!row) throw new NotFoundError("message");
+    return readReasonings(row.reasonings, row.n);
+  }
+
   addMessage(input: { chatId: string; role: "user" | "assistant"; author: string; content: string; profileId?: string; model?: string; reasoning?: string }): Message {
     this.chat(input.chatId);
     const id = newId();

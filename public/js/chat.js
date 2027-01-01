@@ -138,33 +138,160 @@ export function renderChat(scrollToEnd = false) {
 
 // ----------------------------------------------------------------- messages
 
+/**
+ * Only a stretch of the chat is on the page: the latest messages, and more as
+ * you scroll towards either end of it. A long story with every message drawn
+ * made each menu, page change and version flip wait for all of them.
+ * `from` and `to` are places in state.messages; `was` is how many there were.
+ */
+const shown = { chat: null, from: 0, to: 0, was: 0 };
+/** How many messages to start with, to add at a time, and to keep at most. */
+const TAIL = 30;
+const MORE = 30;
+const MOST = 120;
+/** What each element in the list was drawn from, so a redraw touches only what changed. */
+const drawnFrom = new WeakMap();
+
+/** Draw the messages. What's being edited goes back to how it reads. */
 function renderMessages(scrollToEnd) {
   const box = $("messages");
   const scroller = $("messages-scroll");
-  const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  if (!state.chat) {
-    box.innerHTML = state.chats.length
-      ? `<div class="empty raised"><p class="disp">Pick a chat</p><p class="meta">Your chats are in the list${isPhone() ? " under the menu button" : " on the left"}.</p></div>`
-      : `<div class="empty raised"><p class="disp">No chats yet</p><p class="meta">Start one, then add your cards to its cast.</p><button type="button" class="btn btn-primary press" data-empty-new>${icon.plus(16)} new chat</button></div>`;
-    syncGlass();
-    return;
+  const n = state.messages.length;
+  const atEnd = shown.to >= shown.was && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  if (shown.chat !== state.chatId) box.replaceChildren();
+  if (scrollToEnd || shown.chat !== state.chatId) {
+    shown.from = Math.max(0, n - TAIL);
+    shown.to = n;
+  } else {
+    // New messages join the page when its latest ones are on it.
+    if (shown.to >= shown.was) shown.to = n;
+    shown.to = Math.min(shown.to, n);
+    shown.from = Math.max(0, Math.min(shown.from, shown.to - TAIL));
   }
-  const lastReply = state.messages.at(-1)?.role === "assistant" ? state.messages.at(-1) : null;
+  shown.chat = state.chatId;
+  shown.was = n;
+  drawMessages();
+  if (scrollToEnd || atEnd) scroller.scrollTop = scroller.scrollHeight;
+  syncGlass();
+  fillMessages();
+}
+
+/** Bring the list in line with `shown`, keeping every element whose words didn't change. */
+function drawMessages({ keepEdits = false } = {}) {
+  const box = $("messages");
+  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
+  const focused = document.activeElement?.closest?.("#messages > .msg");
+  const act = focused && [...focused.querySelectorAll("[data-act]")].indexOf(document.activeElement);
+  const wanted = wantedHtml();
+  const keys = new Set(wanted.map(([key]) => key));
+  let changed = false;
+  for (const [key, el] of old) {
+    if (keys.has(key)) continue;
+    el.remove();
+    changed = true;
+  }
+  let at = box.firstElementChild;
+  for (const [key, html] of wanted) {
+    const el = old.get(key);
+    const editing = el?.classList.contains("editing");
+    if (el && (editing ? keepEdits : drawnFrom.get(el) === html)) {
+      if (el === at) at = at.nextElementSibling;
+      else box.insertBefore(el, at);
+      continue;
+    }
+    const holder = document.createElement("template");
+    holder.innerHTML = html;
+    const fresh = holder.content.firstElementChild;
+    fresh.dataset.key = key;
+    drawnFrom.set(fresh, html);
+    if (el) {
+      if (el === at) at = at.nextElementSibling;
+      el.replaceWith(fresh);
+      if (fresh.nextElementSibling !== at) box.insertBefore(fresh, at);
+      // The button you pressed was redrawn: stay on it.
+      if (el === focused && act >= 0) fresh.querySelectorAll("[data-act]")[act]?.focus({ preventScroll: true });
+    } else box.insertBefore(fresh, at);
+    changed = true;
+  }
+  if (state.busy && shown.to >= state.messages.length) drawLive();
+  if (changed) mark();
+}
+
+/** What the list should hold, in order: [key, html] for each element. */
+function wantedHtml() {
+  if (!state.chat) {
+    return [
+      [
+        "empty",
+        state.chats.length
+          ? `<div class="empty raised"><p class="disp">Pick a chat</p><p class="meta">Your chats are in the list${isPhone() ? " under the menu button" : " on the left"}.</p></div>`
+          : `<div class="empty raised"><p class="disp">No chats yet</p><p class="meta">Start one, then add your cards to its cast.</p><button type="button" class="btn btn-primary press" data-empty-new>${icon.plus(16)} new chat</button></div>`,
+      ],
+    ];
+  }
+  const all = state.messages;
+  const last = all.at(-1);
+  const lastReply = last?.role === "assistant" ? last : null;
   // Where the story so far ends: the messages above the line reach the narrator only through it.
   const through = state.summary?.sent ? state.summary.through : 0;
-  const last = state.messages.at(-1);
-  let html = state.messages.map((m) => messageHtml(m, m === lastReply) + (through && m.seq <= through && m !== last && state.messages[state.messages.indexOf(m) + 1]?.seq > through ? foldLineHtml() : "")).join("");
-  if (state.busy) html += liveHtml();
-  if (!html) {
-    const castEmpty = !state.chat.cast.length;
-    html = `<div class="empty raised"><p class="disp">Nothing here yet</p><p class="meta">${
-      castEmpty ? "Add your cards to this chat's cast first, then write the opening." : "Write the opening, or press continue to let the narrator begin."
-    }</p>${castEmpty ? `<button type="button" class="btn raised press" data-empty-cast>${icon.sliders(18)} chat settings</button>` : ""}</div>`;
+  const out = [];
+  for (let i = shown.from; i < shown.to; i++) {
+    const m = all[i];
+    out.push([m.id, messageHtml(m, m === lastReply)]);
+    if (through && m.seq <= through && all[i + 1]?.seq > through) out.push(["fold-line", foldLineHtml()]);
   }
-  box.innerHTML = html;
-  if (state.busy) drawLive();
-  mark();
-  if (scrollToEnd || atEnd) scroller.scrollTop = scroller.scrollHeight;
+  if (state.busy && shown.to >= all.length) out.push(["live", liveHtml()]);
+  if (!out.length) {
+    const castEmpty = !state.chat.cast.length;
+    out.push([
+      "empty",
+      `<div class="empty raised"><p class="disp">Nothing here yet</p><p class="meta">${
+        castEmpty ? "Add your cards to this chat's cast first, then write the opening." : "Write the opening, or press continue to let the narrator begin."
+      }</p>${castEmpty ? `<button type="button" class="btn raised press" data-empty-cast>${icon.sliders(18)} chat settings</button>` : ""}</div>`,
+    ]);
+  }
+  return out;
+}
+
+/** Near either end of what's on the page: add the messages beyond it, without moving what you're reading. */
+function fillMessages() {
+  const scroller = $("messages-scroll");
+  const high = scroller.clientHeight;
+  // Hidden, or the FPS test is scrolling.
+  if (!high || scroller.dataset.hold) return;
+  for (let round = 0; round < 4; round++) {
+    const n = state.messages.length;
+    const up = shown.from > 0 && scroller.scrollTop < high * 2;
+    const down = shown.to < n && scroller.scrollHeight - scroller.scrollTop - high < high * 2;
+    if (!up && !down) return;
+    const top = scroller.getBoundingClientRect().top;
+    const still = [...$("messages").children].find((el) => el.getBoundingClientRect().bottom > top);
+    const was = still?.getBoundingClientRect().top;
+    const editing = $("messages").querySelector(".editing");
+    if (up) shown.from = Math.max(0, shown.from - MORE);
+    if (down) shown.to = Math.min(n, shown.to + MORE);
+    // Let go of the far end (not while a message is being edited: it may be there).
+    if (!editing && shown.to - shown.from > MOST) {
+      if (up && !down) shown.to = shown.from + MOST;
+      else if (down && !up) shown.from = shown.to - MOST;
+    }
+    // The browser's own scroll anchoring would move it a second time.
+    scroller.style.overflowAnchor = "none";
+    drawMessages({ keepEdits: true });
+    const moved = still?.isConnected ? still.getBoundingClientRect().top - was : 0;
+    if (moved) scroller.scrollTop += moved;
+    requestAnimationFrame(() => (scroller.style.overflowAnchor = ""));
+    syncGlass();
+  }
+}
+
+/** Have a message on the page (a search result can be anywhere in the chat). */
+export function bringMessage(id) {
+  const i = state.messages.findIndex((m) => m.id === id);
+  if (i < 0 || (i >= shown.from && i < shown.to)) return;
+  shown.from = Math.max(0, i - TAIL / 2);
+  shown.to = Math.min(state.messages.length, i + TAIL / 2);
+  drawMessages();
   syncGlass();
 }
 
@@ -412,6 +539,7 @@ async function onMessageClick(event) {
 }
 
 async function act(what, m, article, opener) {
+  if (["bookmark", "branch", "rewind"].includes(what)) await flips;
   if (what === "copy") {
     const ok = await navigator.clipboard?.writeText(m.content).then(() => true, () => false);
     if (!ok) return showError("Couldn't copy. Your browser blocked the clipboard.");
@@ -459,12 +587,42 @@ async function act(what, m, article, opener) {
     if (view) tellHeld(view.loreParked);
     return;
   }
-  if (what === "prev" || what === "next") {
-    const view = await attempt(() => api("PATCH", `/api/messages/${m.id}`, { swipeIndex: m.swipeIndex + (what === "next" ? 1 : -1) }));
-    if (view) await refresh();
-    return;
-  }
+  if (what === "prev" || what === "next") return flip(m, m.swipeIndex + (what === "next" ? 1 : -1));
   if (what === "regen") return run("regenerate");
+}
+
+/** Flips on their way to the server, one after another. Whatever depends on the version shown waits for them. */
+let flips = Promise.resolve();
+
+/** Show another version: at once on the page (its words are already here), then on the server. */
+function flip(m, index) {
+  if (!(index in m.swipes)) return;
+  const chatId = state.chatId;
+  // The server sends the reasoning of the version shown, and of all the last reply's.
+  m.reasonings ??= [];
+  m.reasonings[m.swipeIndex] = m.reasoning;
+  m.swipeIndex = index;
+  m.content = m.swipes[index];
+  m.reasoning = m.reasonings[index] ?? "";
+  renderChat();
+  flips = flips.then(async () => {
+    const saved = await attempt(() => api("PATCH", `/api/messages/${m.id}`, { swipeIndex: index }));
+    if (state.chatId !== chatId) return;
+    if (!saved) return reload(); // it didn't save: show what the server has
+    const now = state.messages.find((x) => x.id === m.id);
+    if (now?.swipeIndex === index && now.reasoning !== saved.reasoning) {
+      now.reasoning = saved.reasoning;
+      renderChat();
+    }
+    // A folded message: whether the story so far still fits it may have changed.
+    if (state.summary && m.seq <= state.summary.through) {
+      const summary = await attempt(() => api("GET", `/api/chats/${chatId}/summary`));
+      if (!summary || state.chatId !== chatId) return;
+      state.summary = summary;
+      renderChat();
+    }
+  });
+  return flips;
 }
 
 /** A new chat with this one's story up to `m` (cast, notes and blocks too), opened. */
@@ -526,11 +684,17 @@ function startEdit(article, m) {
   });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    await flips; // the server changes the version it shows
     if (await attempt(() => api("PATCH", `/api/messages/${m.id}`, { content: area.value }))) refresh();
   });
 }
 
 async function refresh() {
+  await flips;
+  await reload();
+}
+
+async function reload() {
   if (!state.chatId) return;
   await attempt(async () => applyView(await api("GET", `/api/chats/${state.chatId}`)));
 }
@@ -544,9 +708,10 @@ async function run(what, body = {}) {
   foldTouched = false;
   foldOpen = true;
   renderChat(true);
-  await follow(chatId, (signal) =>
-    fetch(`api/chats/${chatId}/${what}?stream=1`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal }),
-  );
+  await follow(chatId, async (signal) => {
+    await flips;
+    return fetch(`api/chats/${chatId}/${what}?stream=1`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+  });
   if (state.chatId === chatId) renderChat();
 }
 
@@ -686,6 +851,7 @@ export function wireChat() {
   $("dismiss-error").innerHTML = icon.close(18);
 
   $("messages").addEventListener("click", onMessageClick);
+  $("messages-scroll").addEventListener("scroll", fillMessages, { passive: true });
   $("cast-chips").addEventListener("click", async (e) => {
     const chip = e.target.closest("[data-chip]");
     if (!chip) return;
