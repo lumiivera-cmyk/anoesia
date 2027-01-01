@@ -17,10 +17,11 @@
  * that changes blocks (role, switch, drag, the agent) saves typed text first.
  */
 
-import { $, api, approxTokens, attempt, cardById, escapeHtml, fitText, fmt, gem, isPhone, loadState, macroHtml, personaOf, state, timeLabel, tokChip } from "./core.js";
+import { $, api, approxTokens, attempt, cardById, escapeHtml, fitText, fmt, gem, isPhone, loadState, macroHtml, personaOf, showError, state, timeLabel, tokChip } from "./core.js";
 import { macroBarHtml, unknownNote, wireMacroBar } from "./editor.js";
 import { icon } from "./icons.js";
 import { closeOverlay, confirmDialog, openOverlay } from "./overlay.js";
+import { HISTORY_MODES, promptFileName, promptText } from "./promptexport.js";
 import { canBeTimed, ranOut, timerAsked, timerHtml, timerLine } from "./timer.js";
 
 let blocks = [];
@@ -331,10 +332,11 @@ async function refreshPreview() {
     preview = await api("GET", `/api/chats/${state.chatId}/preview`);
   } catch (error) {
     $("preview-body").innerHTML = `<p class="meta pv-empty">${escapeHtml(error.message)}</p>`;
-    return;
+    return false;
   }
   renderPreview();
   renderMeter();
+  return true;
 }
 
 function pvEntry(role, label, content, tokensText, sunk = false) {
@@ -383,6 +385,94 @@ function renderPreview() {
     });
   }
   $("preview-body").innerHTML = out || `<p class="meta pv-empty">Nothing is sent yet.</p>`;
+}
+
+// ---------------------------------------------------------------- export
+
+const HISTORY_LABELS = { full: "included", placeholder: "[placeholder]", none: "left out" };
+const HISTORY_KEY = "anoesia.exportHistory";
+let exportHistory = null;
+
+/** What the last export did with the messages (remembered on this device); a placeholder at first. */
+function historyMode() {
+  if (!exportHistory) {
+    try {
+      exportHistory = localStorage.getItem(HISTORY_KEY);
+    } catch {
+      // storage is off: it starts at the default each time
+    }
+    if (!HISTORY_MODES.includes(exportHistory)) exportHistory = "placeholder";
+  }
+  return exportHistory;
+}
+
+/** The whole prompt as text, to read, copy or save. Typed text is saved first, so it's the prompt as it is now. */
+async function openExport() {
+  await flushAll();
+  if (!(await refreshPreview())) return; // the preview shows why
+  const d = $("export-dialog");
+  d.innerHTML = `
+    <header class="dlg-head"><h2 class="disp" id="export-title">Export prompt</h2><button type="button" class="ghost press ib" data-close aria-label="Close">${icon.close()}</button></header>
+    <div class="dlg-body">
+      <span class="meta" id="export-history-l">chat history</span>
+      <div class="seg sunk" role="group" aria-labelledby="export-history-l">${HISTORY_MODES.map((m) => `<button type="button" data-history="${m}">${HISTORY_LABELS[m]}</button>`).join("")}</div>
+      <textarea id="export-text" class="sunk export-text scroll" readonly aria-label="The prompt as text"></textarea>
+    </div>
+    <footer class="dlg-foot"><span class="meta" id="export-size" role="status"></span><span class="export-foot"><button type="button" class="btn raised press" id="export-save">${icon.import()} save file</button><button type="button" class="btn btn-primary press" id="export-copy">copy</button></span></footer>`;
+  renderExport();
+  openOverlay(d, { opener: $("pv-export"), focus: "#export-copy" });
+}
+
+function renderExport() {
+  const mode = historyMode();
+  for (const b of $("export-dialog").querySelectorAll("[data-history]")) b.setAttribute("aria-pressed", String(b.dataset.history === mode));
+  const text = promptText(preview, mode);
+  $("export-text").value = text;
+  $("export-text").scrollTop = 0;
+  $("export-size").textContent = text ? `about ${fmt(approxTokens(text))} tokens` : "nothing to export";
+  $("export-copy").disabled = $("export-save").disabled = !text;
+}
+
+async function copyExport() {
+  const area = $("export-text");
+  let ok = await navigator.clipboard?.writeText(area.value).then(() => true, () => false);
+  if (!ok) {
+    // No clipboard permission: the old way, from the box itself (left selected, to copy by hand).
+    area.focus();
+    area.select();
+    ok = document.execCommand("copy");
+  }
+  if (!ok) return showError("Couldn't copy. Your browser blocked the clipboard.");
+  const button = $("export-copy");
+  button.textContent = "copied";
+  setTimeout(() => (button.textContent = "copy"), 1400);
+}
+
+function saveExport() {
+  const url = URL.createObjectURL(new Blob([$("export-text").value], { type: "text/plain;charset=utf-8" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: promptFileName(state.chat.name) });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function wireExport() {
+  $("pv-export").innerHTML = `${icon.import(16)} export prompt`;
+  $("pv-export").addEventListener("click", openExport);
+  const d = $("export-dialog");
+  d.addEventListener("click", (e) => {
+    if (e.target.closest("[data-close]")) return closeOverlay(d);
+    if (e.target.closest("#export-copy")) return copyExport();
+    if (e.target.closest("#export-save")) return saveExport();
+    const mode = e.target.closest("[data-history]")?.dataset.history;
+    if (!mode) return;
+    exportHistory = mode;
+    try {
+      localStorage.setItem(HISTORY_KEY, mode);
+    } catch {
+      // storage is off: kept until the page reloads
+    }
+    renderExport();
+  });
 }
 
 // --------------------------------------------------------------- changes
@@ -984,6 +1074,7 @@ export function wirePrompts() {
       pvAll = false;
       renderPreview();
     });
+  wireExport();
   $("preview-body").addEventListener("click", (e) => {
     if (e.target.closest("[data-pv-all]")) {
       pvAll = true;

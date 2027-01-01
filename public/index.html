@@ -126,6 +126,7 @@
                   <button type="button" role="tab" id="pv-blocks" aria-selected="true" aria-controls="preview-body">By block</button>
                   <button type="button" role="tab" id="pv-sent" aria-selected="false" aria-controls="preview-body">As sent</button>
                 </div>
+                <button type="button" class="btn raised press" id="pv-export" aria-haspopup="dialog"></button>
               </div>
               <div class="preview-body scroll" id="preview-body" role="tabpanel" tabindex="0" aria-label="Preview content"></div>
             </section>
@@ -263,6 +264,7 @@
     <!-- Settings: the profile and region lists, and the model list (a combobox over a listbox). -->
     <dialog class="ov menu raised pop sheet-on-phone pick-menu" id="pick-menu" aria-label="Choose"></dialog>
     <dialog class="ov raised pop sheet-on-phone mpick" id="model-picker" aria-label="Choose a model"></dialog>
+    <dialog class="ov dlg raised wide-dlg" id="export-dialog" aria-labelledby="export-title"></dialog>
     <dialog class="ov dlg raised wide-dlg" id="import-dialog" aria-labelledby="import-title"></dialog>
 
     <div class="reading" id="reading" popover role="status">
